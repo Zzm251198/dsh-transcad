@@ -1,22 +1,27 @@
 # dsh-transcad
 
-A DeepSeek Harness plugin that drives the **installed TransCAD desktop application** from an agent session, in the same spirit as `dsh-sw-cad`: one stdio MCP server plus a skill that turns a task instruction into an ordered, verified list of drawing steps.
+> 把 TransCAD 接进 DeepSeek Harness：交代一句要做的图，它按步骤打开地图、叠加图层、取景、画线、跑分析、导出成图，并在每一步之后检查产物里是否真的有东西。
+
+TransCAD 是交通规划领域常用的桌面软件，功能完整，但操作几乎都依赖鼠标点击，很难接入自动化流程。这个插件把它的自动化接口接到 dsh 上：会话中多出一个 `transcad` MCP 服务，58 个 `tc_*` 工具覆盖从打开地图到导出成图的各环节。
+
+实现上不使用录屏与模拟点击。TransCAD 的自动化服务器对外只提供一个迟到绑定入口 `Function(名称, …参数)`，插件据此按名字调用 GISDK 函数，参数个数从引擎返回的报错文本反推（例如 `Expected 2 to 4, found 0.`）。调用过程可复现，出错时能定位到具体函数与实际发出的参数。
+
+**当前状态**：58 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
-lib/index.js      cordis plugin: probe the registry, register one stdio MCP row
-lib/paths.mjs     path + interpreter resolution (~/.dsh/transcad.json, pywin32 probe)
-lib/probe.py      registry-only detection of TransCAD / TransCAD.AutomationServer
-server/server.py  the MCP server: GISDK over COM, image verification, plan runner
+lib/index.js      cordis 插件：探测注册表，注册一行 stdio MCP 服务
+lib/paths.mjs     路径与解释器解析（~/.dsh/transcad.json，pywin32 探测）
+lib/probe.py      仅读注册表识别 TransCAD / TransCAD.AutomationServer
+server/server.py  MCP 服务端：COM 之上的 GISDK 调用、图像校验、计划执行器
 bin/dsh-transcad.mjs  doctor / probe / serve / plan / install / config
-skills/transcad-automation/SKILL.md  how an agent should compose and verify steps
+skills/transcad-automation/SKILL.md  代理如何组织并校验绘图步骤
 ```
 
-**Start here for capability questions:** [docs/STATUS.md](docs/STATUS.md) is the one-page
-answer — what is ready today, what is blocked with the sentence that proves it, the
-recovery playbook, and the commands that re-verify all of it (including the twelve
-original audit defects, currently 12/12).
+English: a DeepSeek Harness plugin that drives the installed TransCAD desktop application through GISDK — one stdio MCP server (58 `tc_*` tools), one cordis bundle, and a skill that turns a task instruction into ordered, verified drawing steps.
 
-## Why it is built this way
+想直接看能力边界与验收方式，从 [docs/STATUS.md](docs/STATUS.md) 开始：哪些今天可用、哪些走不通（附证明它的引擎原句）、出问题时的恢复顺序，以及复验全部结论的命令。
+
+## 设计取舍 Design notes
 
 The TransCAD automation server publishes almost nothing through its type library. What it does publish is late binding: `Function(name, ...args)` — the same entry point Caliper's .NET `CaliperForm.Connection.DoFunction` and the (Python 2 only) `caliper.Gisdk` sample use. So the server calls **GISDK functions by name** and discovers each function's arity from the engine's own error text (`Expected 2 to 4, found 0.`).
 
@@ -51,7 +56,7 @@ and put this package at `~/.dsh/profiles/<name>/node_modules/dsh-transcad` — a
 cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-transcad" "<this package>"
 ```
 
-Restart dsh: the session gains a `transcad` MCP server and its twenty-four `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
+Restart dsh: the session gains a `transcad` MCP server and its fifty-eight `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
 
 The skill is discovered the same way `dsh-sw-cad`'s two skills are: `skills/<name>/SKILL.md` inside the package. Discovery happens at dsh start, so a package installed into a live profile adds its MCP tools immediately but its skill only after the next start.
 
@@ -73,13 +78,13 @@ Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANS
 | Desktop | `tc_activate`, `tc_screenshot`, `tc_gui_show`, `tc_gui_capture` |
 | Verification | `tc_verify_image`, `tc_plan_run` |
 | Coverage | `tc_functions` - the 92-name GISDK matrix (arity + status), prose in `docs/COVERAGE.md` |
+| Finished map | `tc_export_image` + `tc_image_text` - one plan from an open map to a titled PNG (`examples/finished-map.json`) |
 
 `tc_plan_run` is the tool a task instruction maps onto: `[{id, tool, args, expect}]`, executed in order, each step timed and verified, stopping at the first failure, journalled to `<journal_dir>/run-<id>.json` (default `<workdir>/.transcad-runs`).
-| Finished map | `tc_export_image` + `tc_image_text` (see `examples/finished-map.json`) | one plan from an open map to a titled PNG |
 
 ## Composition: how a new drawing gets made
 
-`CreateMap` is closed, so the usable path is composition — and it is a first-class workflow, not a workaround:
+`CreateMap` is closed, so the usable path is composition — a supported workflow rather than a fallback:
 
 ```
 set_search_path → open_map(base.map) → add_layer(map, name, data.dbd, view_in_dbd, null)
@@ -195,7 +200,7 @@ Measured walls around full GUI automation: `GetMenu` is null (no menu to drive),
 ## Limits worth knowing
 
 * One process, one server: TransCAD is a single-instance desktop app; two sessions drive the same instance.
-* The map window is the export surface, so `tc_export_image` sizes the window; there is no headless rasteriser. A request taller than the desktop comes back shorter, and the result carries `clamped: {requested, actual, desktop, reason}` instead of pretending the size was honoured.
+* The map window is the export surface, so `tc_export_image` sizes the window; there is no headless rasteriser. A request taller than the desktop comes back shorter, and the result reports the size actually produced in `clamped: {requested, actual, desktop, reason}`.
 * Record bodies are unreadable (row handles need a selection). Field names and record counts are available.
 * `.map` layers are whatever the file defines — layer names come from the map, not from the data file name.
 * `tc_activate` / `tc_screenshot` only target top-level windows owned by `tcw.exe`. When the frame is hidden, `tc_gui_show` is what makes it visible; `tc_gui_capture` reads it even when it is not.
