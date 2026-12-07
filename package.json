@@ -1,0 +1,51 @@
+{
+  "name": "dsh-transcad",
+  "version": "0.20.0",
+  "description": "Drives the installed TransCAD desktop app from DeepSeek Harness: one MCP server (GISDK over COM AutomationServer) plus a drawing-step execution skill with image-level verification.",
+  "type": "module",
+  "license": "MIT",
+  "author": "YG",
+  "keywords": [
+    "deepseek-harness",
+    "dsh",
+    "dsh-plugin",
+    "mcp",
+    "transcad",
+    "gisdk",
+    "gis",
+    "com",
+    "windows"
+  ],
+  "bin": {
+    "dsh-transcad": "bin/dsh-transcad.mjs"
+  },
+  "main": "lib/index.js",
+  "exports": {
+    ".": "./lib/index.js",
+    "./lib/*": "./lib/*",
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.1 <0.3.0-0"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "server/",
+    "scripts/",
+    "skills/",
+    "cordis.patch.yml",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "os": [
+    "win32"
+  ]
+}

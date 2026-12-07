@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# TransCAD runtime artefacts (generated while the plugin runs)
+_trcad_ui/
+*.dbd
+*.dbx
+*.dcb
+*.dsc
+*.des
+*.bin
+*.map
+*.lay
+*.mtx
+*.net
+
+# plan journals and exports
+.transcad-runs/
+_output/
+out/
+
+# editor / OS
+.vscode/
+.idea/
+Thumbs.db
+desktop.ini

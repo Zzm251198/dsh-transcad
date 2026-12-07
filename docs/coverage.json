@@ -1,0 +1,661 @@
+{
+ "generated_by": "_sandbox/make_coverage.py",
+ "source": "_sandbox/gisdk_matrix.json",
+ "counts": {
+  "ready": 50,
+  "untested": 2,
+  "blocked": 20,
+  "undefined": 10,
+  "macro": 10
+ },
+ "total": 92,
+ "functions": [
+  {
+   "name": "AddAnnotation",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_annotate_line (Points must be Coord; map must be 'Map|name')"
+  },
+  {
+   "name": "AddLayer",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_add_layer (map, layer, .dbd, view, null)"
+  },
+  {
+   "name": "AddMenuItem",
+   "exists": true,
+   "arity": "3",
+   "status": "untested",
+   "via": "compiles with 3 arguments; not run"
+  },
+  {
+   "name": "AddRecord",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "Nine string shapes (layer, 'layer|', 'View|layer', 'file|View|layer', table types View/Table/Layer/Views) all answer 'Invalid table specification array.'; argument 1 must be a String yet must encode an internal descriptor array, so no literal reaches it. Record writing stays blocked because no writable table can be opened.",
+   "evidence": "measured 2026-12-07: arg1 must be a layer name string ('Parameter 1 has wrong type ... Expected String, found Array'), a plain value array answers 'Invalid fields array', and the field-pair array reaches the database layer and answers 'dberr, 901' -- a workspace error after which even tc_ping fails until TransCAD is restarted. Read with tc_layer_records; create features by importing a shapefile."
+  },
+  {
+   "name": "AddRecords",
+   "exists": true,
+   "arity": "4",
+   "status": "blocked",
+   "via": "Nine string shapes (layer, 'layer|', 'View|layer', 'file|View|layer', table types View/Table/Layer/Views) all answer 'Invalid table specification array.'; argument 1 must be a String yet must encode an internal descriptor array, so no literal reaches it. Same gate as AddRecord; overwrite/append never reached.",
+   "evidence": "measured 2026-12-07: arg1 must be a layer name string ('Parameter 1 has wrong type ... Expected String, found Array'), a plain value array answers 'Invalid fields array', and the field-pair array reaches the database layer and answers 'dberr, 901' -- a workspace error after which even tc_ping fails until TransCAD is restarted. Read with tc_layer_records; create features by importing a shapefile."
+  },
+  {
+   "name": "CloseAllMaps",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "CloseMap",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_close_map / tc_close_all_maps"
+  },
+  {
+   "name": "ColorRGB",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_annotate_line (0-65535 per channel)"
+  },
+  {
+   "name": "Coord",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_coord_distance, tc_zoom_scope; integer 1e-7 degrees"
+  },
+  {
+   "name": "CoordToXY",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "CreateFigure",
+   "exists": true,
+   "arity": "3",
+   "status": "blocked",
+   "via": "figure options cannot cross the COM bridge, and the layout file does not grow"
+  },
+  {
+   "name": "CreateGeoFile",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "CreateLayout",
+   "exists": true,
+   "arity": "2",
+   "status": "macro",
+   "via": "creates the layout, but nothing can be drawn in it"
+  },
+  {
+   "name": "CreateLegend",
+   "exists": true,
+   "arity": "3",
+   "status": "blocked",
+   "via": "CreateLegend returned an error."
+  },
+  {
+   "name": "CreateMap",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_create_map (macro: the scope must be written inside the macro)"
+  },
+  {
+   "name": "CreateMatrix",
+   "exists": true,
+   "arity": "3",
+   "status": "blocked",
+   "via": "11 shapes: Bad row index specification. / Required option 'File Name' is missing."
+  },
+  {
+   "name": "CreateMatrixCurrency",
+   "exists": true,
+   "arity": "5",
+   "status": "ready",
+   "via": "tc_matrix_cell (5 positional nulls)"
+  },
+  {
+   "name": "CreateNetwork",
+   "exists": true,
+   "arity": "6",
+   "status": "ready",
+   "via": "tc_route (layer must be the link layer, arg1 empty)"
+  },
+  {
+   "name": "CreateObject",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "Cannot find resource Coord. - it builds GISDK UI resources, not objects"
+  },
+  {
+   "name": "CreateSet",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "measured inside tc_sets_after"
+  },
+  {
+   "name": "CreateTable",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "Required argument 'Type' is missing; positional calls cannot supply it"
+  },
+  {
+   "name": "CreateTheme",
+   "exists": true,
+   "arity": "5",
+   "status": "blocked",
+   "via": "Theme objects are built but never attached to the map: SaveMap with and without a theme both write 106 034 bytes, and base vs themed maps export byte-identical pixels (213 004 B / 3 126 colours) under the same framing. CreateTheme has no path to a pixel."
+  },
+  {
+   "name": "DropAnnotation",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_area_drop - annotations are integer handles, not names"
+  },
+  {
+   "name": "ExportShapefile",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_export_shapefile (geometry only; rewrite: true adds a .dbf)"
+  },
+  {
+   "name": "GetArea",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_area_draw - GetArea(id) returns the polygon rings of one record"
+  },
+  {
+   "name": "GetDistance",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_coord_distance (raw units)"
+  },
+  {
+   "name": "GetFieldValues",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "Parameter 1 has wrong type; wants an array"
+  },
+  {
+   "name": "GetFields",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_layer_info, tc_layer_records"
+  },
+  {
+   "name": "GetFileInfo",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_geofile_info"
+  },
+  {
+   "name": "GetLayerInfo",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_layer_info"
+  },
+  {
+   "name": "GetLayerNames",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_status.current_layers"
+  },
+  {
+   "name": "GetLayerScope",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_frame_layer"
+  },
+  {
+   "name": "GetMapLayers",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_list_layers"
+  },
+  {
+   "name": "GetMapNames",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_status.maps, tc_close_all_maps"
+  },
+  {
+   "name": "GetMapScope",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "reading .center raises Property \"x\" invalid on \"coord\""
+  },
+  {
+   "name": "GetMatrixNames",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_call"
+  },
+  {
+   "name": "GetMatrixValue",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_matrix_cell"
+  },
+  {
+   "name": "GetMatrixValues",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_matrix_values"
+  },
+  {
+   "name": "GetPoint",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_route (helpers inside the macro)"
+  },
+  {
+   "name": "GetProgram",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_status"
+  },
+  {
+   "name": "GetRecordCoords",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "GetRecordCount",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_layer_info, tc_rec_count"
+  },
+  {
+   "name": "GetRecordValues",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_layer_records (via SetRecord)"
+  },
+  {
+   "name": "GetSelectionCount",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "GetSetNames",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "GetSets",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "returns the set names as strings"
+  },
+  {
+   "name": "GetTableNames",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_call (returns (null,) for a .dbd path)"
+  },
+  {
+   "name": "GetView",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_call -> the current view name, e.g. County"
+  },
+  {
+   "name": "GetViewNames",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_call"
+  },
+  {
+   "name": "GetViews",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "takes a string but returns null for a .dbd path and for a .map path"
+  },
+  {
+   "name": "ImportShapefile",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_import_shapefile"
+  },
+  {
+   "name": "LocateNearestRecord",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "single-record form returns null when several nodes are in range"
+  },
+  {
+   "name": "LocateNearestRecords",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_layer_records, tc_route"
+  },
+  {
+   "name": "Macro",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "OpenLayout",
+   "exists": true,
+   "arity": "2",
+   "status": "macro",
+   "via": "opens a .lay file; needs the file, not a name"
+  },
+  {
+   "name": "OpenMap",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_open_map (.map only)"
+  },
+  {
+   "name": "OpenMatrix",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_matrix_cell, tc_matrix_values, tc_matrix_set"
+  },
+  {
+   "name": "OpenTable",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "Nine string shapes (layer, 'layer|', 'View|layer', 'file|View|layer', table types View/Table/Layer/Views) all answer 'Invalid table specification array.'; argument 1 must be a String yet must encode an internal descriptor array, so no literal reaches it. Blocked at the table-spec grammar."
+  },
+  {
+   "name": "PathCoords",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_route, tc_route_between"
+  },
+  {
+   "name": "PrintMap",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "arg1 must be an Array (print options); not run further - it drives a real printer"
+  },
+  {
+   "name": "R2I",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_route, tc_layer_records"
+  },
+  {
+   "name": "RedrawMap",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_redraw"
+  },
+  {
+   "name": "RenameLayer",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_rename_layer - RenameLayer(layer, new, {})"
+  },
+  {
+   "name": "RunDbox",
+   "exists": true,
+   "arity": null,
+   "status": "untested",
+   "via": "compiles with 1 argument"
+  },
+  {
+   "name": "RunMacro",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "RunMacro('tc_ping') answered pong from inside a macro"
+  },
+  {
+   "name": "SaveLayout",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "writes .lay, 5678 bytes with nothing in it"
+  },
+  {
+   "name": "SaveLayoutToImage",
+   "exists": true,
+   "arity": "4",
+   "status": "blocked",
+   "via": "crashes the process (0x800706BA); blocked in CRASHY_FUNCTIONS"
+  },
+  {
+   "name": "SaveMap",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_save_map"
+  },
+  {
+   "name": "SaveMapToImage",
+   "exists": true,
+   "arity": "4",
+   "status": "ready",
+   "via": "tc_export_image (BMP/PNG/JPEG/GIF/TIFF)"
+  },
+  {
+   "name": "Scope",
+   "exists": true,
+   "arity": "4",
+   "status": "ready",
+   "via": "tc_create_map, tc_zoom_scope"
+  },
+  {
+   "name": "SelectAll",
+   "exists": true,
+   "arity": null,
+   "status": "macro",
+   "via": "needs a set name; the returned count is the record count"
+  },
+  {
+   "name": "SelectByQuery",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "arg3 takes null and arg4 must be an Array, but ten bodies still answer Query has incorrect syntax."
+  },
+  {
+   "name": "SetAreaStyle",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "SetLayer",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "every layer-facing macro starts with it (tc_route, tc_area_draw, tc_layer_records)"
+  },
+  {
+   "name": "SetLineStyle",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "Parameter 2 has wrong type"
+  },
+  {
+   "name": "SetLineWidth",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "SetLineWidth returned an error."
+  },
+  {
+   "name": "SetMapScope",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_frame_layer, tc_zoom_scope"
+  },
+  {
+   "name": "SetMapUnits",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_set_units"
+  },
+  {
+   "name": "SetMarkerStyle",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "SetMatrixCurrency",
+   "exists": true,
+   "arity": "4",
+   "status": "macro",
+   "via": "used by tc_matrix_set"
+  },
+  {
+   "name": "SetMatrixValue",
+   "exists": true,
+   "arity": "4",
+   "status": "ready",
+   "via": "tc_matrix_set"
+  },
+  {
+   "name": "SetMatrixValues",
+   "exists": true,
+   "arity": "5",
+   "status": "macro",
+   "via": "whole-block write not wrapped; tc_matrix_set writes cell by cell"
+  },
+  {
+   "name": "SetProjection",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "SetProjection returned an error."
+  },
+  {
+   "name": "SetRecord",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_layer_records",
+   "evidence": "SetRecord(layer, null) is accepted; a handle from LocateNearestRecords can be written, but AddRecord is the operator that creates new rows and it wedges the workspace."
+  },
+  {
+   "name": "SetSearchPath",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_set_search_path"
+  },
+  {
+   "name": "SetWindowSizePixels",
+   "exists": true,
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_export_image"
+  },
+  {
+   "name": "ShortestPath",
+   "exists": true,
+   "arity": "4",
+   "status": "ready",
+   "via": "tc_route, tc_route_between"
+  },
+  {
+   "name": "ShowDbox",
+   "exists": true,
+   "arity": null,
+   "status": "blocked",
+   "via": "RPC server is busy (0x80010105) when called from the automation client"
+  },
+  {
+   "name": "ShowTheme",
+   "exists": true,
+   "arity": "2",
+   "status": "blocked",
+   "via": "Theme objects are built but never attached to the map: SaveMap with and without a theme both write 106 034 bytes, and base vs themed maps export byte-identical pixels (213 004 B / 3 126 colours) under the same framing. ShowTheme has no path to a pixel."
+  },
+  {
+   "name": "ZoomMap",
+   "exists": true,
+   "arity": "2",
+   "status": "ready",
+   "via": "tc_zoom (factor only, no zoom-to-layer)"
+  },
+  {
+   "name": "ZoomToLayer",
+   "exists": false,
+   "arity": null,
+   "status": "undefined",
+   "via": "this build has no such function"
+  },
+  {
+   "name": "rh2id",
+   "exists": true,
+   "arity": null,
+   "status": "ready",
+   "via": "tc_route"
+  }
+ ]
+}

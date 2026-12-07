@@ -1,0 +1,23 @@
+{
+  "stop_on_error": true,
+  "journal_dir": "C:\\Users\\ZZ\\Desktop\\插件\\.transcad-runs",
+  "steps": [
+    { "id": "clean", "tool": "close_all_maps", "args": {}, "expect": { "ok": true } },
+    { "id": "path", "tool": "set_search_path", "args": { "paths": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\transcad-data" }, "expect": { "ok": true } },
+    { "id": "units", "tool": "set_units", "args": { "units": "Miles" }, "expect": { "ok": true } },
+    { "id": "open", "tool": "open_map", "args": { "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\transcad-data\\NESOUTH.MAP" }, "expect": { "ok": true } },
+    { "id": "layers", "tool": "list_layers", "args": { "map": "$map" } },
+    { "id": "base", "tool": "export_image",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\audit\\base.png", "width": 1100, "height": 760 },
+      "expect": { "file_exists": true, "min_colors": 50, "non_blank_ratio": 0.02 } },
+    { "id": "add", "tool": "add_layer",
+      "args": { "map": "$map", "layer": "MAHighways", "file": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\transcad-data\\MAHighways.dbd", "layer_in_file": "Highways" },
+      "expect": { "ok": true } },
+    { "id": "render", "tool": "export_image",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\audit\\composed.png", "width": 1100, "height": 760 },
+      "expect": { "file_exists": true, "min_colors": 5000, "non_blank_ratio": 0.02, "changed": true } },
+    { "id": "save", "tool": "save_map",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\audit\\composed.map" },
+      "expect": { "file_exists": true, "min_bytes": 1000 } }
+  ]
+}

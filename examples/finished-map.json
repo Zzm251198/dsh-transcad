@@ -1,0 +1,65 @@
+{
+  "name": "finished-map",
+  "note": "One shot from an open map to a titled, ready-to-share PNG. Skips the layout route (CreateFigure wedges the engine on this build) and composes the finished image with tc_image_text instead.",
+  "steps": [
+    {
+      "id": "frame",
+      "tool": "frame_layer",
+      "args": { "layer": "Highway" },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "render",
+      "tool": "export_image",
+      "args": {
+        "map": "New England Counties",
+        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "width": 1400,
+        "height": 900
+      },
+      "expect": { "file_exists": true, "min_bytes": 50000, "min_colors": 500 }
+    },
+    {
+      "id": "title",
+      "tool": "image_text",
+      "args": {
+        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "text": "新英格兰高速网 New England Highway Network",
+        "x": 24,
+        "y": 18,
+        "size": 30,
+        "color": [24, 24, 24],
+        "font": "msyh"
+      },
+      "expect": { "file_exists": true }
+    },
+    {
+      "id": "subtitle",
+      "tool": "image_text",
+      "args": {
+        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "text": "1329 highway links - drawn, framed and exported by the dsh-transcad Gisdk route",
+        "x": 26,
+        "y": 58,
+        "size": 16,
+        "color": [90, 90, 90],
+        "font": "arial"
+      },
+      "expect": { "file_exists": true }
+    },
+    {
+      "id": "footnote",
+      "tool": "image_text",
+      "args": {
+        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "text": "TransCAD 6.0 build 6030 - no layout figure used (CreateFigure is refused on purpose)",
+        "x": 26,
+        "y": 872,
+        "size": 13,
+        "color": [130, 130, 130],
+        "font": "arial"
+      },
+      "expect": { "file_exists": true }
+    }
+  ]
+}

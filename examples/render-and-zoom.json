@@ -1,0 +1,22 @@
+{
+  "stop_on_error": true,
+  "journal_dir": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\demo-runs",
+  "steps": [
+    { "id": "path", "tool": "set_search_path", "args": { "paths": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\transcad-data" }, "expect": { "ok": true } },
+    { "id": "units", "tool": "set_units", "args": { "units": "Miles" }, "expect": { "ok": true } },
+    { "id": "open", "tool": "open_map", "args": { "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\transcad-data\\DISPLAY.MAP" }, "expect": { "ok": true } },
+    { "id": "layers", "tool": "list_layers", "args": { "map": "$map" } },
+    { "id": "info", "tool": "layer_info", "args": { "layer": "County" } },
+    { "id": "wide", "tool": "export_image",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\demo\\01_extent.png", "width": 1200, "height": 800 },
+      "expect": { "file_exists": true, "min_colors": 200, "non_blank_ratio": 0.05, "min_size": [1200, 800] } },
+    { "id": "zoom_in", "tool": "zoom", "args": { "map": "$map", "factor": 0.35 } },
+    { "id": "redraw", "tool": "redraw", "args": { "map": "$map" } },
+    { "id": "near", "tool": "export_image",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\demo\\02_zoomed.png", "width": 1200, "height": 800 },
+      "expect": { "file_exists": true, "min_colors": 200, "non_blank_ratio": 0.05, "min_size": [1200, 800], "changed": true } },
+    { "id": "save", "tool": "save_map",
+      "args": { "map": "$map", "path": "C:\\Users\\ZZ\\Desktop\\插件\\_sandbox\\demo\\result.map" },
+      "expect": { "file_exists": true, "min_bytes": 1000 } }
+  ]
+}

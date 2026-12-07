@@ -1,0 +1,311 @@
+# dsh-transcad
+
+A DeepSeek Harness plugin that drives the **installed TransCAD desktop application** from an agent session, in the same spirit as `dsh-sw-cad`: one stdio MCP server plus a skill that turns a task instruction into an ordered, verified list of drawing steps.
+
+```
+lib/index.js      cordis plugin: probe the registry, register one stdio MCP row
+lib/paths.mjs     path + interpreter resolution (~/.dsh/transcad.json, pywin32 probe)
+lib/probe.py      registry-only detection of TransCAD / TransCAD.AutomationServer
+server/server.py  the MCP server: GISDK over COM, image verification, plan runner
+bin/dsh-transcad.mjs  doctor / probe / serve / plan / install / config
+skills/transcad-automation/SKILL.md  how an agent should compose and verify steps
+```
+
+**Start here for capability questions:** [docs/STATUS.md](docs/STATUS.md) is the one-page
+answer — what is ready today, what is blocked with the sentence that proves it, the
+recovery playbook, and the commands that re-verify all of it (including the twelve
+original audit defects, currently 12/12).
+
+## Why it is built this way
+
+The TransCAD automation server publishes almost nothing through its type library. What it does publish is late binding: `Function(name, ...args)` — the same entry point Caliper's .NET `CaliperForm.Connection.DoFunction` and the (Python 2 only) `caliper.Gisdk` sample use. So the server calls **GISDK functions by name** and discovers each function's arity from the engine's own error text (`Expected 2 to 4, found 0.`).
+
+Three findings shaped the design, each of them measured rather than assumed:
+
+* `SaveMapToImage` on a map that was never redrawn exports a perfectly valid, completely blank bitmap. Verification therefore is not "the file exists" but "the pixels are a drawing": size, distinct colours, blank ratio, and a pixel diff against the previous step.
+* From-scratch creation is closed (`CreateMap` needs a native Scope object, and every `Scope(...)` form answers `The Python instance can not be converted to a COM object`), but **composition is open**: open an existing `.map`, add a `.dbd` as a new layer, redraw, save as a new `.map`. That path is verified end to end and is what `composition_path` in `tc_inspect` describes.
+* One COM error code (`-2147352567`) carries wildly different faults — bad argument type, unsupported file type, query syntax, layer-operation failure. Returning it raw made every caller parse English. The server now classifies it into a `kind` and ships the arguments it sent.
+
+## Install
+
+Requires Windows, a TransCAD install with the automation server registered, and a Python that can `import win32com.client, PIL`.
+
+```powershell
+cd <this package>
+node bin\dsh-transcad.mjs install --pip     # verifies/installs pywin32 + pillow, writes ~/.dsh/transcad.json
+node bin\dsh-transcad.mjs doctor            # every check, one line each, ends with an MCP handshake
+```
+
+Then register the bundle in a dsh profile (`~/.dsh/profiles/<name>/package.json`):
+
+```json
+{
+  "dependencies": { "dsh-transcad": "file:C:/path/to/dsh-transcad" },
+  "dsh": { "profile": { "bundles": ["dsh-sw-cad", "dsh-transcad"] } }
+}
+```
+
+and put this package at `~/.dsh/profiles/<name>/node_modules/dsh-transcad` — a directory junction (`cmd /c mklink /J`) works and keeps edits live instead of copying a stale snapshot:
+
+```powershell
+cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-transcad" "<this package>"
+```
+
+Restart dsh: the session gains a `transcad` MCP server and its twenty-four `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
+
+The skill is discovered the same way `dsh-sw-cad`'s two skills are: `skills/<name>/SKILL.md` inside the package. Discovery happens at dsh start, so a package installed into a live profile adds its MCP tools immediately but its skill only after the next start.
+
+Acceptance evidence for this build is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md); the audit closure (every item of the external problem list, with its re-check result) is in [docs/AUDIT-CLOSURE.md](docs/AUDIT-CLOSURE.md).
+
+Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANSCAD_ASSUME=transcad` registers even when the registry probe is blind, `TRANSCAD_PYTHON=<path>` pins the interpreter, `TRANSCAD_WORKDIR=<dir>` sets the work directory that relative paths resolve against.
+
+## Tools
+
+| Group | Tools |
+| --- | --- |
+| Session | `tc_status`, `tc_inspect`, `tc_reset` |
+| Escape hatch | `tc_call` (any GISDK function), `tc_signature` (arity as min/max), `tc_run_macro` |
+| Environment | `tc_set_search_path`, `tc_set_units` |
+| Maps | `tc_open_map` (with `reuse`), `tc_close_map`, `tc_close_all_maps`, `tc_list_layers`, `tc_layer_info`, `tc_add_layer`, `tc_zoom`, `tc_redraw`, `tc_save_map`, `tc_export_image` — PNG/JPEG/GIF/TIFF/BMP are written natively, the format follows the file extension. |
+| Data | `tc_query`, `tc_records`, `tc_geofile_info`, `tc_import_shapefile`, `tc_coord_distance` |
+| Drawing | `tc_draw_network` — JSON route spec → shapefiles → import → layer on a map → pixels; `tc_draw_features` — GeoJSON points/lines/polygons → layers; `tc_calibrate_image` — georeference the user's own picture from its edges or two control points; `tc_make_taz` — zones + centroids + connectors; `tc_raster_to_lines` — trace roads out of an image; `tc_geo_pixels` — pixels ↔ lon/lat; `tc_analysis` — shortest paths + assignment; `tc_place_resolve` — browser URL or lon/lat → GCJ-02/WGS-84/BD-09; `tc_fetch_tiles` — georeferenced mosaic for the area |
+| Labelling | `tc_image_text` — draw titles/labels onto an exported PNG (`msyh`/`arial`/`times`/`consolas`), because TransCAD annotation text never reaches the pixels |
+| Desktop | `tc_activate`, `tc_screenshot`, `tc_gui_show`, `tc_gui_capture` |
+| Verification | `tc_verify_image`, `tc_plan_run` |
+| Coverage | `tc_functions` - the 92-name GISDK matrix (arity + status), prose in `docs/COVERAGE.md` |
+
+`tc_plan_run` is the tool a task instruction maps onto: `[{id, tool, args, expect}]`, executed in order, each step timed and verified, stopping at the first failure, journalled to `<journal_dir>/run-<id>.json` (default `<workdir>/.transcad-runs`).
+| Finished map | `tc_export_image` + `tc_image_text` (see `examples/finished-map.json`) | one plan from an open map to a titled PNG |
+
+## Composition: how a new drawing gets made
+
+`CreateMap` is closed, so the usable path is composition — and it is a first-class workflow, not a workaround:
+
+```
+set_search_path → open_map(base.map) → add_layer(map, name, data.dbd, view_in_dbd, null)
+                → redraw → export_image(changed: true) → save_map(new.map)
+```
+
+Three measured constraints:
+
+* argument 3 must be a **`.dbd`** — `.bin`/`.shp` answer `Unknown type: .BIN.`; convert a shapefile with `tc_import_shapefile` first;
+* argument 4 is the **name of a table inside the `.dbd`**, not the layer name and not the file stem. It is recorded in the `.des` descriptor at byte 1659 (layer name at 1140, node table at 1243): `MAHighways.des` says `Highways`, while an imported shapefile says `Line`. Passing the stem answers `AddLayer returned an error. (1)` — the same sentence a wrong name always gets. **Omit the argument** and `tc_add_layer` reads it from the descriptor; `tc_geofile_info` shows what it found;
+* argument 5 must be `null` — `true`/`false`/`0`/`1` answer `Parameter 5 has wrong type to function AddLayer.`
+
+Pick a `.dbd` that shares the base map's extent: adding a city street file (a few kilometres long) to a national county map changes zero pixels, which reads as a broken layer but is a scale mismatch.
+
+## Bring your own shapefile
+
+```
+tc_import_shapefile(shp, out.dbd)   → names{layer_name,node_table,feature_table}, layer_in_file
+tc_open_map(base.map)               → tc_add_layer(map, layer, out.dbd)     # argument 4 optional
+```
+
+`tc_layer_info` then reads the attributes and record count (measured: 17 links with `ID/Length/Dir`), and `tc_records` states plainly that row bodies are unreachable.
+
+**If the new layer stays invisible**, the data and the base map live in different coordinate windows — measured case: a hand-authored network with bbox `0..3.4 × 0..2.9`. Framing is available now (`tc_frame_layer(layer)` uses `GetLayerScope` + `SetMapScope`, and `tc_zoom_scope` takes a centre and size in the map's own units: feet or metres on a projected sheet, 1e-7 degrees on a lat/long one). A layer whose geometry sits a whole projection away from the base map still needs translating, so `scripts/relocate_shp.py` moves the geometry into a window that can be framed:
+
+```
+python scripts/relocate_shp.py --src Roads.shp --dst view/Roads_in_view.shp --to -74.9 40.2
+```
+
+Record lengths do not change, so the `.shx` index and the `.dbf` attributes are copied verbatim and only coordinates plus the two bounding boxes are rewritten. The output is a **viewing aid**: say so when handing it over.
+
+## Drawing routes from a spec
+
+`tc_draw_network` is the drawing entry point: it takes a JSON route spec, compiles it to shapefiles, imports each one, and (when a map is given) adds them as layers — one command instead of five.
+
+```
+tc_draw_network(spec=routes/ne_corridors.json, map="$map", layer_prefix="Route ")
+  → links 12, drawn[3] {Interstate, Arterial, Collector}, each confirmed by GetMapLayers
+```
+
+The spec holds `nodes{name: [lon, lat]}` and `links[{id, from, to, via[[lon, lat]…], klass, lanes, volume, capacity, speed}]`. `split_by: "klass"` writes one shapefile per class, which is how classes get different symbology on this build — `CreateTheme` is rejected, so per-class files are the working substitute. `volume/capacity` becomes `VC` in the attribute table, ready for a colour-by-class or width-by-volume theme driven from the desktop UI.
+
+Coordinates are degrees, in the same window as the base map's layers. Measured end-to-end: 12 links over `NESOUTH.MAP` → 3 layers added (`Route Interstate`, `Route Arterial`, `Route Collector`), 1280×840 render, `distinct_colors 3948`, `blank_ratio 0.64`, saved `.map` at 108896 bytes.
+
+Two shapefile facts learned the hard way, now enforced by `check_set()` inside the generator: the `.shx` record length counts the 4-byte part index, and a dBASE header carries **20** reserved bytes — writing 17 shifts every field descriptor by three bytes and TransCAD rejects the whole table with a bare `ImportShapefile returned an error. (0)`.
+
+## Network modelling and OD matrices
+
+Measured, and worth stating up front: `createNetwork` (6 args), `ShortestPath` (4), `CreateRouteSystem` (4), `LocateNearestRecords` (3), `rh2id` (1) and `GetPoint` (1) all **exist**, but `createNetwork` stops at `Cannot create file <layer>, location might be read-only`, `CreateMatrix` rejects its first argument in every form tried, and the rest need view or point objects this bridge cannot build. Building a network model or an OD matrix therefore belongs in the TransCAD desktop UI; this plugin contributes import, composition, attribute reads, distance measurement (`tc_coord_distance`) and pixel-checked output.
+
+## The plan contract
+
+`expect` is enforced, not decorative:
+
+* The only legal keys are `ok`, `file_exists`, `min_bytes`, `min_colors`, `non_blank_ratio`, `min_size`, `changed`. **An unknown key is a failed check** (`expect_key:<name>`), because a typo would otherwise read as a pass — `{"not_error": true}` fails loudly and prints the legal keys.
+* State-only steps (`set_search_path`, `set_units`, `open_map`, `add_layer`, `zoom`, `redraw`, `close_all_maps`) have no file product: verify them with `{"ok": true}`.
+* `min_size` tolerates 2px: the map viewport is a client area, so a 1400x860 request lands at 1400x859.
+* `changed` diffs the current image against the previous step's artifact — this is what proves a zoom, a layer addition, or a style change actually redrew.
+
+Step arguments may reference earlier results: `$map`, `$view`, `$artifact`, or `$<step id>`. Use `$map` instead of copying a map name, because reopening the same `.map` in one session yields `U.S. Counties:2`, `:3`, … and a copied name goes stale on the second step.
+
+## Error shape
+
+Every failure is flat: `{ok: false, kind, message, hint, function, code, arguments}` — no nested `error` object, so a caller never has to branch on shape. `kind` is one of `undefined_function`, `wrong_arity`, `wrong_argument_type`, `missing_required_argument`, `missing_scope`, `unsupported_file_type`, `missing_file`, `query_syntax`, `invalid_row_handle`, `engine_rejected`, `engine_error`, `not_connected`. `arguments` summarises what was actually sent (`str('County')`, `null`, `array[2]`, `obj(Coord)`).
+
+## Verified on this machine
+
+TransCAD 6.0 build 6030, `TransCAD.AutomationServer`:
+
+| Function | Shape |
+| --- | --- |
+| `GetProgram` | → `(tcw.exe, "TransCAD", "Full", 6030, 6.0, 1, 32)` |
+| `SetSearchPath` | `(dirs)` — `;`-separated |
+| `SetMapUnits` | `("Miles")` |
+| `OpenMap` | `(path, null)` → map name — **`.map` only** |
+| `GetMapNames` | `()` → every open map window |
+| `GetMapLayers` | `(map, null)` → layer names |
+| `AddLayer` | `(map, new_layer, file.dbd, view_in_dbd, null)` → new layer name |
+| `GetLayerNames` / `GetLayerInfo` / `GetFields` / `GetRecordCount` | `()`, `(layer)`, `(layer, null)`, `(layer, null)` |
+| `ZoomMap` | `(map, numeric)` |
+| `RedrawMap` | `(map)` |
+| `SetWindowSizePixels` | `("Map|<name>", w, h)` |
+| `SaveMapToImage` | `(map, out.bmp, "BITMAP", null)` |
+| `SaveMap` | `(map, out.map, null)` |
+| `CloseMap` | `(map)` |
+
+## Rejected by this build (verbatim, do not retry)
+
+| Call | Engine answer |
+| --- | --- |
+| `CreateMap` | `An initial scope must be specified to create a map.` — no native Scope object is constructible over late binding |
+| `SelectByQuery` | `Query has incorrect syntax` for every dialect tried (`ID>10`, `[ID]>10`, `select * where …`) |
+| `GetRecordValues` | `Invalid row handle: 1.` — handles come from a selection, and selection is closed |
+| `AddAnnotation` | argument checks pass, then `error (0)` on coordinates |
+| `CreateTheme` | `Invalid classification method` / `Non-positive number of classes` |
+| `CreateTable` | `Required argument 'Type' is missing.` — wants GISDK named arguments |
+| `CreatePoint` / `CreateLine` / `AddFeature` / `AddPoints` / `DrawLine` | `Function undefined.` or a rejected first argument |
+| `createNetwork` | `Cannot create file <layer>, location might be read-only.` — it builds its own `.dbd` and the layer file is held by the open map |
+| `CreateRouteSystem` / `CreateMatrix` | argument types unresolvable over late binding (`Parameter N has wrong type`) |
+
+## GUI hybrid: the window is the fallback
+
+The automation server starts `tcw.exe` with its frame window **hidden**, and the frame has no menu bar. What the GISDK surface refuses (CreateNetwork, CreateMap, per-view selection, thematic maps, style editors) can still be clicked by a person — so the plugin exposes the window instead of faking automation:
+
+| Tool | What it does | Proof on this machine |
+| --- | --- | --- |
+| `tc_gui_show` | `ShowWindow` + `SetWindowPos(… SWP_NOACTIVATE)`: window on screen, foreground untouched | `visible: true`, `foreground_unchanged: true` |
+| `tc_gui_capture` | `PrintWindow` + `GetDIBits`: pixels even while covered, unfocused or hidden | 1440×753, 1195 colours, `print_window: true` |
+| `tc_route` | `createNetwork` → nodes → `ShortestPath` → `PathCoords` → red polyline on the map | distance 13 632 472, 40 links, 901 nodes, path drawn |
+
+Measured walls around full GUI automation: `GetMenu` is null (no menu to drive), `ShowDbox` answers `0x80010105 RPC server is busy` from the COM client, `RunUIMacro`/`RunMacro` are not GISDK `Function`s, and coordinate clicking lands on the harness chat window because it takes the foreground. The dependable shape is therefore **plugin shows the window → a person clicks the dialog → plugin reads the result back** (`GetViewNames`, `GetMapLayers`, `tc_export_image`). Details in [docs/GUI-HYBRID.md](docs/GUI-HYBRID.md).
+
+## Limits worth knowing
+
+* One process, one server: TransCAD is a single-instance desktop app; two sessions drive the same instance.
+* The map window is the export surface, so `tc_export_image` sizes the window; there is no headless rasteriser. A request taller than the desktop comes back shorter, and the result carries `clamped: {requested, actual, desktop, reason}` instead of pretending the size was honoured.
+* Record bodies are unreadable (row handles need a selection). Field names and record counts are available.
+* `.map` layers are whatever the file defines — layer names come from the map, not from the data file name.
+* `tc_activate` / `tc_screenshot` only target top-level windows owned by `tcw.exe`. When the frame is hidden, `tc_gui_show` is what makes it visible; `tc_gui_capture` reads it even when it is not.
+* This package ships no TransCAD binaries and no licence; it drives what is installed.
+
+## The GISDK macro route (v0.5.0)
+
+Half of TransCAD's surface is unreachable over COM: `Scope`, `CreateMap`, `CreateNetwork`,
+`ShortestPath`, `GetFieldValues` all want objects or arrays the late-bound bridge cannot
+build. A macro runs inside TransCAD, where they are ordinary functions.
+
+```
+tc_macro_build()                                   # rscc -> <workdir>\_trcad_ui\tc_lib.dbd
+tc_macro("tc_ping")                                # "pong"
+tc_macro("tc_rec_count", ["County"])               # [1, 27]
+tc_macro("tc_scope_real_probe", [-735000000, 415000000, 1])   # [1, "scope built"]
+tc_dialogs("list")                                 # what the watchdog caught and closed
+```
+
+Three facts make this usable rather than dangerous:
+
+* the entry point is `Macro(name, ui_database, *args)`; `RunMacro` answers `Function undefined`;
+* a failing call opens a modal box on the hidden window and blocks the caller — every macro
+  body ends in `on Error goto failed`, and the server also runs a watchdog that reads the box
+  and clicks No, so a hang becomes a `dialogs: [{text: [...]}]` payload;
+* `rscc` reports `Unknown function X` and the true arity of everything else, so one compile
+  maps the build's real surface.
+
+Measured argument types: `Coord` takes 1e-7 degree **integers**; `Scope(Coord(x, y), zoom, null, null)`
+builds; `CreateMap`'s second argument must be an **Array** (the scope's slot inside it is still
+open); `GetRecordCount`/`GetFields` address **views**, not maps.
+
+### Traffic modelling (v0.7.0)
+
+`tc_route(layer, node_layer)` builds the network, routes between two nodes and draws the
+path, all in one call:
+
+```
+tc_route(layer="Highway", node_layer="CDF Node Layer")
+# -> distance 13632472.0, links 40, from_node 48365, to_node 9678, nodes 901, drawn true
+```
+
+It chains `createNetwork` → `LocateNearestRecords` + `rh2id` → `ShortestPath` →
+`PathCoords` → a polyline annotation, which is the sequence the shipped samples use
+(`LESSON1.RSC:23-127`, `LESSON3.RSC:217-225`). Two constraints were measured the hard way:
+a `Coord` built from a macro argument does not resolve (only a literal `Coord(0, 0)` finds
+the nodes, so the endpoints are the node layer's first and last node), and block-form
+`if ... then` in this dialect does not behave like C — a guard `if nc <= 0 then` fired while
+`nc` was 901 and hid the real result for several rounds.
+
+Full evidence, including every engine sentence quoted verbatim: [docs/MACRO-ROUTE.md](docs/MACRO-ROUTE.md).
+中文交接版（方法七步 SOP + 陷阱 5 类 24 条 + 边界速查 + 未验证项）：[docs/方法与陷阱.md](docs/方法与陷阱.md).
+
+### Routing between two points (v0.8.0)
+
+`tc_route` uses the node layer's first and last node. When the trip matters, pass the
+endpoints:
+
+```python
+tc_route_between(layer="Highway", node_layer="CDF Node Layer",
+                 x1=-70113300, y1=41295200, x2=-71060000, y2=42360000)
+# distance 13632472.0, links 40, start_candidates 2, end_candidates 1, snap_radius 316800
+```
+
+Coordinates are in the map's own units, which for lat/long data means 1e-7 degrees
+(`-70113300` is -70.1133). Each point is snapped to the nearest node within 5 miles, then
+`createNetwork -> ShortestPath -> PathCoords -> AddAnnotation` runs exactly as in
+`tc_route`. `tc_macro("tc_nodes_probe", ["CDF Node Layer"])` returns the `Lon`/`Lat` of
+the first two nodes when you need a valid point to start from.
+
+### Starting a drawing from nothing (v0.9.0)
+
+```python
+tc_create_map(name="Boston Test", x=-71060000, y=42360000, width=40000, height=40000)
+tc_add_layer(map="Boston Test", layer="Highways", file=r"...\MAHighways.dbd")
+tc_zoom_scope(x=-71060000, y=42360000, width=300000, height=300000)
+tc_export_image(path="boston_test.png", width=1100, height=760)
+```
+
+The shape is `CreateMap(name, {{"Scope", Scope(Coord(x, y), w, h, 0)}})` - interior
+nesting and a trailing zero, both required. Coordinates are integers in the map's units
+(1e-7 degrees on lat/long). Until v0.9.0 every other arrangement answered `An initial
+scope must be specified to create a map.`, which is why the plugin used to insist on
+starting from an existing `.map`.
+
+
+## Matrices (v0.10.0)
+
+`tc_matrix_cell(path, row, column)` reads a single value out of a `.mtx`. The chain behind it
+is `OpenMatrix` -> `CreateMatrixCurrency` -> `GetMatrixValue`, and each link has its own type
+rule: the currency call wants the opened matrix as argument 1, and the value call wants String
+ids rather than positions. Verified on the tutorial file `BASEOD.MTX`, cell `("1","1") =
+6712.70751953125`.
+
+Creating a matrix from scratch is still open: `CreateMatrix` rejects every row-specification
+shape tried, and the currency call is documented nowhere, so its four remaining arguments are
+unproven.
+
+| `tc_matrix_values` | read a block of cells (rows x columns, both id arrays) |
+| `tc_layer_records` | read record values: field list plus one value row per record |
+| Data | `tc_export_table` — write a layer's attributes or chosen matrix cells to a UTF-8 CSV (`kind=layer` / `kind=matrix`) |
+| `tc_export_shapefile` | write a layer out as `.shp` + `.shx` (measured: no `.dbf`), then report shape count, type and bbox; `rewrite: true` also writes an importable `_rw` set with a `.dbf` |
+
+## Area geometry (v0.21.0)
+
+`GetArea(id)` returns a polygon's rings, so one area record can be drawn without
+exporting anything: `tc_area_draw(map, layer, id, frame=true)` prints the outline as
+an annotation and reports the vertex count plus the integer handle that
+`tc_area_drop(map, handle)` erases. Line and point records have no equivalent generic
+reader on this build - use `tc_export_shapefile(..., rewrite=true)` for those.
+
+`tc_functions()` reports the measured state of every GISDK name the plugin knows
+(48 ready / 11 macro-only / 15 blocked / 8 untested / 10 undefined of 92).

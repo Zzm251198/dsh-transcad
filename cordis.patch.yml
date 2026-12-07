@@ -1,0 +1,17 @@
+# dsh-transcad bundle patch.
+#
+# Inserts one row: this package itself. lib/index.js is a real cordis plugin, so
+# dsh imports it by package name from the profile and nothing has to be on PATH.
+#
+# On load the plugin resolves its own paths, asks the registry whether the
+# TransCAD COM server is registered, and registers one @deepseek-ai/dsh-mcp-client
+# row pointing at server/server.py:
+#
+#   transcad -> GISDK automation over TransCAD.AutomationServer
+#
+# The row is only registered when the ProgID exists: an MCP server that cannot
+# reach TransCAD would otherwise fail silently at tool-call time.
+
+- insert:
+    - id: dsh-transcad
+      name: 'dsh-transcad'
