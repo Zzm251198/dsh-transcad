@@ -29,6 +29,7 @@ import glob
 import json
 import os
 import re
+import shutil
 import subprocess
 import struct
 import threading
@@ -38,7 +39,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.24.1"
+VERSION = "0.26.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -55,6 +56,7 @@ PLACE_RESOLVE = os.path.join(SCRIPTS, "place_resolve.py")
 FETCH_TILES = os.path.join(SCRIPTS, "fetch_tiles.py")
 CALIBRATE_IMAGE = os.path.join(SCRIPTS, "calibrate_image.py")
 MAKE_TAZ = os.path.join(SCRIPTS, "make_taz.py")
+STYLE_OVERLAY = os.path.join(SCRIPTS, "style_overlay.py")
 GEOJSON_TO_SHP = os.path.join(SCRIPTS, "json_to_shp.py")
 ANALYSIS = os.path.join(SCRIPTS, "analysis_shortest_path.py")
 
@@ -803,6 +805,97 @@ def tool_call(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "function": function, "result": _jsonable(result)}
 
 
+#: Shipped matrices that already carry an id grid. CreateMatrix cannot create one - its
+#: first argument never converts to a COM object - so a copy is the only way to get an
+#: .mtx that OpenMatrix will accept.
+MATRIX_TEMPLATES = [
+    r"C:\Users\ZZ\Documents\Caliper\TransCAD Demo 6.0\Tutorial\ASSIGN.MTX",
+    r"C:\Users\ZZ\TransCAD\ASSIGN.MTX",
+]
+
+
+def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
+    """Create an .mtx by copying a template and filling the whole grid in one call.
+
+    Measured 2026-12-09: CreateMatrix rejects its first argument in every shape, so a
+    matrix cannot be born from nothing. A copy of a shipped matrix can be filled - the
+    tc_matrix_fill macro writes the n x n block through a single Matrix Currency and
+    answered [1, 36, 6] for a 6x6 OD table, values reading back identical. The ids must
+    already exist in the template: they are labels, not positions.
+    """
+    ids = [str(v) for v in (args.get("ids") or [])]
+    if not ids:
+        raise GisdkError("tc_matrix_create",
+                         'give ids, for example ["1","2","3"] - the matrix id grid',
+                         kind_override="missing_required_argument")
+    n = len(ids)
+    out, out_info = resolve_path(str(args.get("out") or "matrix/matrix.mtx"), kind="out")
+    template = args.get("template")
+    if template:
+        source, source_info = resolve_path(str(template), kind="in")
+        if not os.path.exists(source):
+            raise GisdkError("tc_matrix_create", "template not found: %s" % source,
+                             kind_override="missing_file")
+    else:
+        source = next((p for p in MATRIX_TEMPLATES if os.path.exists(p)), "")
+        source_info = None
+    if not source or not os.path.exists(source):
+        raise GisdkError("tc_matrix_create",
+                         "no matrix template found; pass template=<an existing .mtx>",
+                         kind_override="missing_file")
+
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    shutil.copyfile(source, out)
+
+    fill = float(args.get("fill") or 0.0)
+    values = args.get("values")
+    if values is None:
+        values = [fill] * (n * n)
+    try:
+        values = [float(v) for v in values]
+    except (TypeError, ValueError):
+        raise GisdkError("tc_matrix_create", "values must be numbers",
+                         kind_override="wrong_argument_type")
+    if len(values) < n * n:
+        values = list(values) + [fill] * (n * n - len(values))
+    values = list(values)[: n * n]
+
+    db = ensure_macro_db()
+    start_watchdog()
+    before = len(DIALOG_LOG)
+    result = DRIVER.macro("tc_matrix_fill", db, out, ids, values)
+    payload: dict[str, Any] = {
+        "ok": True,
+        "matrix": out,
+        "template": source,
+        "ids": ids,
+        "cells": n * n,
+        "fill": fill,
+        "engine": _jsonable(result),
+        "path_info": out_info,
+        "template_path_info": source_info,
+        "note": ("the file is a copy of a shipped matrix; its cell ids come from that "
+                 "template, and every requested id must already exist in it"),
+    }
+    if isinstance(result, (list, tuple)) and result and result[0] == 1 and len(result) > 1:
+        payload["cells_written"] = _jsonable(result[1])
+    with DIALOG_LOCK:
+        dialogs = DIALOG_LOG[before:]
+    if dialogs:
+        payload["dialogs"] = dialogs
+        payload["ok"] = False
+        payload["hint"] = dialogs[-1]["text"][0].split("\n")[0]
+    if payload["ok"]:
+        check = ids[: min(2, n)]
+        try:
+            back = tool_matrix_values({"path": out, "rows": check, "columns": check})
+            payload["readback"] = back.get("values")
+            payload["readback_ok"] = back.get("ok")
+        except GisdkError as exc:
+            payload["readback_error"] = exc.message
+    return payload
+
+
 def tool_matrix_values(args: dict[str, Any]) -> dict[str, Any]:
     """Read a block of cells: rows x columns, both given as id arrays.
 
@@ -1137,6 +1230,37 @@ def tool_list_layers(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "layers": _jsonable(layers)}
 
 
+def tool_set_layer_visibility(args: dict[str, Any]) -> dict[str, Any]:
+    """Show or hide one layer, and redraw so the change reaches the next export.
+
+    Measured 2026-12-09 (NESOUTH.MAP, Highway layer): SetLayerVisibility(layer, "No")
+    answers null and the export drops from 213 317 B / 3 145 colours to 92 737 B / 1 323
+    colours - but only after RedrawMap. Without the redraw the export is byte-identical,
+    which is why this read as "the call does nothing". The second argument must be the
+    string "No" or "Yes": integers answer "Parameter 2 has wrong type".
+    """
+    layer = _require(args.get("layer"), "layer")
+    visible = args.get("visible")
+    word = "Yes" if (visible is None or bool(visible)) else "No"
+    map_name = args.get("map")
+    result = DRIVER.call("SetLayerVisibility", layer, word)
+    redrawn = False
+    if map_name and args.get("redraw", True) is not False:
+        DRIVER.call("RedrawMap", str(map_name))
+        redrawn = True
+    return {
+        "ok": True,
+        "layer": layer,
+        "visible": word == "Yes",
+        "argument": word,
+        "engine": _jsonable(result),
+        "redrawn": redrawn,
+        "note": ("the picture only changes after a redraw; without one the next export is "
+                 "byte-identical to the previous one. DropLayer exists but refuses every "
+                 "second argument, so hiding is the way to get a clean figure"),
+    }
+
+
 def tool_layer_info(args: dict[str, Any]) -> dict[str, Any]:
     layer = _require(args.get("layer"), "layer")
     info = DRIVER.call("GetLayerInfo", layer)
@@ -1401,6 +1525,8 @@ def tool_draw_network(args: dict[str, Any]) -> dict[str, Any]:
     cmd = [sys.executable, GENERATOR, spec, "-o", out]
     if split_by:
         cmd += ["--split-by", str(split_by)]
+    if args.get("coord_scale") not in (None, ""):
+        cmd += ["--coord-scale", str(args["coord_scale"])]
     if not os.path.exists(GENERATOR):
         return {"ok": False, "kind": "missing_file", "message": f"generator not found: {GENERATOR}"}
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
@@ -1455,17 +1581,23 @@ def tool_draw_network(args: dict[str, Any]) -> dict[str, Any]:
         entry["import"].get("ok") and (not map_name or entry.get("add_layer", {}).get("ok"))
         for entry in drawn
     )
+    added_layers = [str(e.get("layer")) for e in drawn if e.get("add_layer", {}).get("ok")]
+    framed = _maybe_frame(map_name, added_layers, args)
     return {
         "ok": ok,
         "spec": spec,
         "links": report.get("links"),
         "out": out,
         "map": map_name,
+        "coordinate_scale": report.get("coord_factor", args.get("coord_scale") or 1.0),
         "drawn": drawn,
+        "framed": framed,
         "note": (
             "Geometry is authored as a shapefile, imported to .dbd and stacked as a layer: "
             "this build exposes no direct drawing primitive (CreateMap needs a native Scope, "
-            "and there is no CreateLine/AddFeature)."
+            "and there is no CreateLine/AddFeature). "
+            "Coordinates are written unchanged (whole degrees); a 1e7 factor makes "
+            "ImportShapefile keep 0 records."
         ),
         "path_info": out_info,
     }
@@ -1637,6 +1769,13 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
     """
     argv: list[str] = []
     zones_path = None
+    from_roads = None
+    if args.get("from_roads"):
+        from_roads, _ = resolve_path(str(args["from_roads"]), kind="in")
+        if not os.path.exists(from_roads):
+            return fail({"kind": "missing_file",
+                         "message": f"road network not found: {from_roads}"})
+        argv += ["--from-roads", from_roads]
     if args.get("zones"):
         zones_path, _ = resolve_path(str(args["zones"]), kind="in")
         if not os.path.exists(zones_path):
@@ -1649,9 +1788,10 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
         argv += ["--geo", geo]
     elif args.get("bbox"):
         argv += ["--bbox", str(args["bbox"])]
-    elif not zones_path:
+    elif not zones_path and not from_roads:
         return {"ok": False, "kind": "missing_required_argument",
-                "message": "give zones (GeoJSON polygons), geo (mosaic JSON) or bbox 'west,south,east,north'"}
+                "message": "give from_roads (one zone per enclosed block), zones (GeoJSON "
+                           "polygons), geo (mosaic JSON) or bbox 'west,south,east,north'"}
     out, out_info = resolve_path(str(args.get("out") or "taz/taz.shp"), kind="out")
     argv += ["--out", out, "--rows", str(int(args.get("rows", 4))), "--cols", str(int(args.get("cols", 4)))]
     if args.get("gap") is not None:
@@ -1667,6 +1807,61 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
     if error:
         return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
     return dict(report, ok=True, path_info=out_info)
+
+
+def _maybe_frame(map_name: str | None, layer_names: list[str], args: dict[str, Any]) -> dict[str, Any] | None:
+    """Move the window onto the layer that was just added.
+
+    Measured 2026-12-08: AddLayer leaves the window at the map's own scope, so exporting
+    right after drawing returns the basemap and none of the new geometry - 12 records,
+    rendering ok, and a byte-identical image. Framing the new layer is what puts it in the
+    picture. Callers can pass ``frame: false`` to keep the original scope.
+    """
+    if not map_name or not layer_names or args.get("frame") is False:
+        return None
+    try:
+        return tool_frame_layer({"layer": layer_names[-1]})
+    except GisdkError as exc:
+        return {"ok": False, "kind": exc.kind, "message": exc.message}
+
+
+def tool_style_overlay(args: dict[str, Any]) -> dict[str, Any]:
+    """Draw a thematic picture from the network's own attributes.
+
+    Measured on this build: styling a layer is closed (SetLineStyle rejects every second
+    argument, SetLineWidth answers 'returned an error. (1)'), and ImportShapefile keeps
+    only ID/Length/Dir, so a layer carries neither a style nor the attributes to derive
+    one. What remains is composition: the network JSON holds klass / lanes / volume /
+    capacity, so width, colour and legend are painted onto an optional base image here.
+    """
+    network, network_info = resolve_path(_require(args.get("network"), "network"), kind="in")
+    if not os.path.exists(network):
+        return {"ok": False, "kind": "missing_file",
+                "message": f"network JSON not found: {network}", "path_info": network_info}
+    out, out_info = resolve_path(str(args.get("out") or "map/thematic.png"), kind="out")
+    argv = ["--network", network, "--out", out,
+            "--style", str(args.get("style") or "class"),
+            "--line-width", str(int(args.get("line_width") or 3)),
+            "--width", str(int(args.get("width") or 1400)),
+            "--height", str(int(args.get("height") or 1000))]
+    for key, flag in (("base", "--base"), ("geo", "--geo"), ("title", "--title")):
+        if args.get(key):
+            value, info = resolve_path(str(args[key]), kind="in") if key != "title" else (str(args[key]), None)
+            if key != "title" and not os.path.exists(value):
+                return {"ok": False, "kind": "missing_file",
+                        "message": f"{key} not found: {value}", "path_info": info}
+            argv += [flag, value]
+    if args.get("bbox"):
+        argv += ["--bbox", str(args["bbox"])]
+    if args.get("nodes"):
+        argv += ["--nodes"]
+    report, error = _run_py_script(STYLE_OVERLAY, argv)
+    if error:
+        return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
+    payload = dict(report, ok=True, path_info=out_info)
+    if os.path.exists(out):
+        payload["stats"] = image_stats(out)
+    return payload
 
 
 def tool_draw_features(args: dict[str, Any]) -> dict[str, Any]:
@@ -1708,6 +1903,8 @@ def tool_draw_features(args: dict[str, Any]) -> dict[str, Any]:
         drawn.append(entry)
     ok = bool(drawn) and all(e["import"].get("ok") and (not map_name or e.get("add_layer", {}).get("ok"))
                              for e in drawn)
+    added_layers = [str(e.get("layer")) for e in drawn if e.get("add_layer", {}).get("ok")]
+    framed = _maybe_frame(map_name, added_layers, args)
     return {
         "ok": ok,
         "source": source,
@@ -1715,6 +1912,7 @@ def tool_draw_features(args: dict[str, Any]) -> dict[str, Any]:
         "counts": report.get("counts"),
         "map": map_name,
         "drawn": drawn,
+        "framed": framed,
         "note": "one shapefile per geometry family; each becomes its own layer so it can be styled",
         "path_info": out_info,
     }
@@ -1736,6 +1934,10 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
             "--capacity", str(float(args.get("capacity", 200))),
             "--trips", str(float(args.get("trips", 50))),
             "--snap-m", str(float(args.get("snap_m", 15)))]
+    if args.get("one_way"):
+        # Default is two-way: a road link carries traffic both ways, and the FWD/BWD split
+        # in the report is what distinguishes "unused link" from "direction ignored".
+        argv += ["--one-way"]
     if args.get("od"):
         od, _ = resolve_path(str(args["od"]), kind="in")
         if not os.path.exists(od):
@@ -2944,6 +3146,7 @@ PLAN_TOOLS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "fetch_tiles": tool_fetch_tiles,
     "calibrate_image": tool_calibrate_image,
     "make_taz": tool_make_taz,
+    "style_overlay": tool_style_overlay,
     "draw_features": tool_draw_features,
     "analysis": tool_analysis,
     "geo_pixels": tool_geo_pixels,
@@ -3694,6 +3897,9 @@ def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
 
 PLAN_TOOLS.update({
     "export_table": tool_export_table,
+    "style_overlay": tool_style_overlay,
+    "matrix_create": tool_matrix_create,
+    "set_layer_visibility": tool_set_layer_visibility,
     # registered after their definitions: the literal above is built at import time
     "macro_build": tool_macro_build,
     "macro": tool_macro,
@@ -3702,8 +3908,10 @@ PLAN_TOOLS.update({
     "zoom_scope": tool_zoom_scope,
     "annotate_line": tool_annotate_line,
     "matrix_cell": tool_matrix_cell,
+    "matrix_create": tool_matrix_create,
     "matrix_set": tool_matrix_set,
     "matrix_values": tool_matrix_values,
+    "set_layer_visibility": tool_set_layer_visibility,
     "layer_records": tool_layer_records,
     "export_shapefile": tool_export_shapefile,
     "image_text": tool_image_text,
@@ -3989,6 +4197,24 @@ TOOLS: list[dict[str, Any]] = [
         "handler": tool_layer_info,
     },
     {
+        "name": "tc_set_layer_visibility",
+        "description": "Show or hide one layer and redraw, so the change actually reaches the next export. Measured: hiding Highway drops the export from 213 317 B / 3 145 colours to 92 737 B / 1 323 colours - the picture only changes after RedrawMap, which is why the same call looked inert before. The engine argument must be the string 'No' or 'Yes'.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "layer": S("layer name, exactly as tc_list_layers reports it"),
+                "visible": {"type": "boolean",
+                            "description": "true shows the layer, false hides it; default true"},
+                "map": S("map name to redraw; omit to change the flag without redrawing"),
+                "redraw": {"type": "boolean",
+                           "description": "redraw after the change (default true)"},
+            },
+            "required": ["layer"],
+            "additionalProperties": False,
+        },
+        "handler": tool_set_layer_visibility,
+    },
+    {
         "name": "tc_add_layer",
         "description": "Add a .dbd geographic file to a map as a named layer. Measured contract: the file must be .dbd and the engine's trailing flag must be null. layer_in_file is the feature table name inside the .dbd, which is read from the .des descriptor; omit it and the server resolves it (an imported shapefile keeps 'Line' there, which is why the file stem answers 'returned an error. (1)').",
         "inputSchema": {
@@ -4058,6 +4284,14 @@ TOOLS: list[dict[str, Any]] = [
                 "map": S("optional map name to stack the new layers onto"),
                 "layer_prefix": S("prefix for the created layer names"),
                 "dbd_dir": S("directory for the imported .dbd files; default next to the .shp"),
+                "coord_scale": S("coordinate factor applied before writing the shapefile; default "
+                                 "auto writes whole degrees unchanged. A 1e7 factor targets "
+                                 "TransCAD's 1e-7 lat/long grid and makes ImportShapefile keep "
+                                 "0 records (measured)"),
+                "frame": {"type": "boolean",
+                          "description": "frame the window on the last added layer (default true); "
+                                         "without it an export shows the basemap only, because "
+                                         "AddLayer keeps the map's own scope"},
             },
             "required": ["spec"],
             "additionalProperties": False,
@@ -4089,6 +4323,10 @@ TOOLS: list[dict[str, Any]] = [
             "type": "object",
             "properties": {
                 "zones": S("GeoJSON polygons to use as zone boundaries instead of a grid"),
+                "from_roads": S("road network JSON; cut one zone per block enclosed by it. Zone "
+                                "boundaries are the links themselves, so every edge is a straight "
+                                "segment between real vertices and the centroid sits inside its "
+                                "block - this is the 'zones follow the real network' mode"),
                 "geo": S("mosaic JSON whose bounds become the study extent"),
                 "bbox": S("alternative extent: 'west,south,east,north'"),
                 "rows": N("grid rows; default 4"),
@@ -4104,6 +4342,32 @@ TOOLS: list[dict[str, Any]] = [
         "handler": tool_make_taz,
     },
     {
+        "name": "tc_style_overlay",
+        "description": "Draw a thematic picture (class colours, or volume / V-C grading with a legend) from a network JSON's own attributes, onto an optional base image. This is the working substitute for layer styling: SetLineStyle and SetLineWidth are refused by this build, and an imported layer keeps only ID/Length/Dir, so width and colour are composited in pixels.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "network": S("network JSON (nodes+links, or polylines), or analysis/assignment.json"),
+                "out": S("output PNG; default map/thematic.png"),
+                "base": S("optional background image (tile mosaic or an exported map)"),
+                "geo": S("mosaic/calibration JSON giving the base image's bounds and pixel size"),
+                "bbox": S("west,south,east,north when there is no base image"),
+                "style": {"type": "string", "enum": ["class", "volume", "vc", "free"],
+                          "description": "class = one colour per klass (default); volume = blue->red "
+                                         "by volume with width by volume; vc = capacity figure by "
+                                         "volume/capacity; free = single colour"},
+                "line_width": N("base line width in pixels; default 3"),
+                "width": N("canvas width when no base image; default 1400"),
+                "height": N("canvas height when no base image; default 1000"),
+                "title": S("legend heading"),
+                "nodes": {"type": "boolean", "description": "mark link endpoints"},
+            },
+            "required": ["network"],
+            "additionalProperties": False,
+        },
+        "handler": tool_style_overlay,
+    },
+    {
         "name": "tc_draw_features",
         "description": "Draw the geometry a user supplies: GeoJSON points, lines and polygons become shapefiles, get imported, and are stacked as layers on a map. One layer per geometry family, because a shapefile cannot mix them.",
         "inputSchema": {
@@ -4114,6 +4378,10 @@ TOOLS: list[dict[str, Any]] = [
                 "map": S("optional map name to stack the new layers onto"),
                 "layer_prefix": S("prefix for the created layer names"),
                 "dbd_dir": S("directory for the imported .dbd files; default next to the .shp"),
+                "frame": {"type": "boolean",
+                          "description": "frame the window on the last added layer (default true); "
+                                         "without it an export shows the basemap only, because "
+                                         "AddLayer keeps the map's own scope"},
             },
             "required": ["source"],
             "additionalProperties": False,
@@ -4133,6 +4401,10 @@ TOOLS: list[dict[str, Any]] = [
                 "speed": N("free-flow speed km/h; default 40"),
                 "capacity": N("link capacity in vehicles for the V/C ratio; default 200"),
                 "snap_m": N("fuse polyline ends within this distance; default 15"),
+                "one_way": {"type": "boolean",
+                            "description": "treat links as directional; default is two-way. The "
+                                           "report splits FWD/BWD per link, so 0 flow means no OD "
+                                           "pair needed that link, not that a direction was ignored"},
                 "geo": S("mosaic JSON, enables the overlay image"),
                 "base": S("background image for the overlay"),
                 "line_width": N("overlay line width; default 3"),
@@ -4321,6 +4593,25 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "handler": tool_annotate_line,
+    },
+    {
+        "name": "tc_matrix_create",
+        "description": "Create a TransCAD matrix (.mtx) by copying a shipped template and filling the whole grid in one call. CreateMatrix cannot create one on this build, so the copy-plus-fill route is what works: the tc_matrix_fill macro writes n x n cells through one Matrix Currency and the values read back identical.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "string"},
+                        "description": "matrix ids, e.g. [\"1\",\"2\",\"3\"] - they must already exist in the template"},
+                "out": S("output .mtx path; default matrix/matrix.mtx"),
+                "template": S("an existing .mtx to copy; defaults to the shipped ASSIGN.MTX"),
+                "values": {"type": "array", "items": {"type": "number"},
+                           "description": "row-major n*n numbers; omitted means every cell gets fill"},
+                "fill": N("value for every cell when values is omitted; default 0"),
+            },
+            "required": ["ids"],
+            "additionalProperties": False,
+        },
+        "handler": tool_matrix_create,
     },
     {
         "name": "tc_matrix_cell",

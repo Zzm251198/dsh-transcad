@@ -40,8 +40,28 @@ def haversine_m(a, b):
 
 
 def load_lines(path):
+    """Polylines from a network JSON or from GeoJSON.
+
+    The GeoJSON branch accepts LineString / MultiLineString, which is how a real road file
+    arrives; without it the analysis could only run on the plugin's own nodes+links shape.
+    """
     with open(path, "r", encoding="utf-8") as fh:
         data = json.load(fh)
+    if isinstance(data, dict) and data.get("type") in ("FeatureCollection", "Feature"):
+        features = (data.get("features") or [] if data.get("type") == "FeatureCollection"
+                    else [data])
+        out = []
+        for feature in features:
+            geom = feature.get("geometry") or {}
+            gtype = geom.get("type")
+            coords = geom.get("coordinates") or []
+            parts = ([coords] if gtype == "LineString"
+                     else coords if gtype == "MultiLineString" else [])
+            for part in parts:
+                pts = [(float(p[0]), float(p[1])) for p in part if p and len(p) >= 2]
+                if len(pts) >= 2:
+                    out.append(pts)
+        return out
     if "polylines" in data:
         return [[(float(x), float(y)) for x, y in line] for line in data["polylines"]]
     nodes = data.get("nodes", {})
@@ -62,9 +82,13 @@ def key(pt):
     return (round(pt[0] / SNAP) * SNAP, round(pt[1] / SNAP) * SNAP)
 
 
-def build_graph(lines, speed_kmh):
-    """Vertex-keyed graph. Each polyline contributes edges along its vertices plus
-    an edge from its last vertex to the next polyline's first vertex when they touch."""
+def build_graph(lines, speed_kmh, one_way=False):
+    """Vertex-keyed graph. Each polyline contributes edges along its vertices.
+
+    ``one_way`` defaults to False: a road link carries traffic in both directions, which is
+    what "0 flow on several links" was mistaken for on 2026-12-09. Pass --one-way when the
+    data really is directional.
+    """
     nodes = {}
     edges = []          # (u, v, metres, speed, link_index)
     for idx, pts in enumerate(lines):
@@ -76,7 +100,8 @@ def build_graph(lines, speed_kmh):
     adj = {}
     for u, v, d, sp, li in edges:
         adj.setdefault(u, []).append((v, d / (sp * 1000 / 3600.0), li))
-        adj.setdefault(v, []).append((u, d / (sp * 1000 / 3600.0), li))
+        if not one_way:
+            adj.setdefault(v, []).append((u, d / (sp * 1000 / 3600.0), li))
     return nodes, edges, adj
 
 
@@ -97,12 +122,17 @@ def dijkstra(adj, source):
     return dist, prev
 
 
-def path_links(prev, source, target):
+def path_links(prev, source, target, link_dir=None):
+    """[(link_index, forward)] along the path; forward is True when it runs a->b."""
     out = []
     node = target
     while node != source and node in prev:
         u, li = prev[node]
-        out.append(li)
+        forward = None
+        if link_dir and li in link_dir:
+            a, b = link_dir[li]
+            forward = (u == a and node == b)
+        out.append((li, forward))
         node = u
     out.reverse()
     return out if node == source else []
@@ -171,9 +201,15 @@ def snap_endpoints(lines, tol_m):
 def run(args):
     raw = load_lines(args.network)
     lines, fused = snap_endpoints(raw, args.snap_m)
-    nodes, edges, adj = build_graph(lines, args.speed)
+    nodes, edges, adj = build_graph(lines, args.speed, one_way=getattr(args, "one_way", False))
+    link_dir = {}
+    for a, b, _d, _sp, li in edges:
+        link_dir.setdefault(li, (a, b))
     lengths = {li: sum(haversine_m(l[i - 1], l[i]) for i in range(1, len(l))) for li, l in enumerate(lines)}
     flow = [0.0] * len(lines)
+    flow_fwd = [0.0] * len(lines)
+    flow_bwd = [0.0] * len(lines)
+    used_dir = [set() for _ in lines]
 
     od = []
     if args.od:
@@ -193,8 +229,15 @@ def run(args):
         if s is None or t is None or s == t:
             continue
         _dist, prev = dijkstra(adj, s)
-        for li in path_links(prev, s, t):
-            flow[li] += float(trio.get("trips", 1))
+        trips = float(trio.get("trips", 1))
+        for li, forward in path_links(prev, s, t, link_dir):
+            flow[li] += trips
+            if forward:
+                flow_fwd[li] += trips
+                used_dir[li].add("fwd")
+            elif forward is False:
+                flow_bwd[li] += trips
+                used_dir[li].add("bwd")
             assigned += 1
 
     capacity = args.capacity
@@ -205,10 +248,13 @@ def run(args):
         vc = v / capacity
         minutes = (km * 1000) / (args.speed * 1000 / 3600.0) * (1 + 0.15 * (vc ** 4)) / 60.0
         records.append({"ID": idx + 1, "LEN_KM": round(km, 4), "FLOW": round(v, 1),
+                        "FWD": round(flow_fwd[idx], 1), "BWD": round(flow_bwd[idx], 1),
+                        "DIRS": len(used_dir[idx]),
                         "CAP": capacity, "VC": round(vc, 3), "MIN": round(minutes, 3),
                         "LOS": "A" if vc < 0.35 else "B" if vc < 0.55 else "C" if vc < 0.75
                         else "D" if vc < 0.9 else "E" if vc < 1.0 else "F"})
 
+    zero = [r["ID"] for r in records if r["FLOW"] <= 0]
     payload = {
         "ok": True,
         "network": os.path.abspath(args.network),
@@ -218,14 +264,20 @@ def run(args):
         "edges": len(edges),
         "speed_kmh": args.speed,
         "capacity": capacity,
+        "one_way": bool(getattr(args, "one_way", False)),
         "od_pairs": len(od),
         "link_trips_assigned": assigned,
         "total_flow": round(sum(flow), 1),
         "total_km": round(sum(lengths.values()) / 1000.0, 3),
         "max_vc": round(max((r["VC"] for r in records), default=0.0), 3),
+        "links_with_flow": len(records) - len(zero),
+        "links_zero_flow": len(zero),
+        "zero_flow_ids": zero[:40],
         "records": records,
         "note": ("all-or-nothing assignment on the traced network; speeds are free-flow constants, "
-                 "so the numbers show relative loading, not a calibrated model"),
+                 "so the numbers show relative loading, not a calibrated model. Every link is "
+                 "traversable both ways by default and FWD/BWD split the trips by direction, so a "
+                 "0 total means no OD pair needed that link - not that the direction was ignored"),
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)) or ".", exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as fh:
@@ -267,6 +319,9 @@ def main(argv=None):
     ap.add_argument("--trips", type=float, default=50.0)
     ap.add_argument("--speed", type=float, default=40.0)
     ap.add_argument("--capacity", type=float, default=200.0)
+    ap.add_argument("--one-way", dest="one_way", action="store_true",
+                    help="treat every link as directional; default is two-way, which is what a "
+                         "road link does and what makes FWD/BWD meaningful")
     ap.add_argument("--geo")
     ap.add_argument("--base")
     ap.add_argument("--width", type=int, default=3)

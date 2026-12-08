@@ -261,30 +261,22 @@ def write_set(path, records):
 
 
 def _coord_factor(nodes, links, choice):
-    """Decide the scale factor that turns the JSON coordinates into TransCAD's grid.
+    """Decide the scale factor that turns the JSON coordinates into shapefile coordinates.
 
-    TransCAD stores lat/long in 1e-7 degrees, while GeoJSON, tiles and every gazetteer
-    speak whole degrees. Feeding degrees straight in puts the network 1e7 times too
-    small, which looks like "the layer vanished" rather than a unit problem. The
-    magnitude tells the two apart: a real longitude never exceeds 180, and a 1e-7 grid
-    value never falls below 1e5.
+    ``auto`` means **write them unchanged**. Measured on TransCAD 6.0 build 6030
+    (2026-12-08): a shapefile holding whole degrees imports and renders
+    (tc_draw_features -> 17 records, rendering ok), while the same geometry
+    multiplied by 1e7 arrives as 1e9-unit coordinates and ImportShapefile keeps
+    **0 records** - the layer is registered, reads empty, and paints nothing. The
+    1e-7 grid only matters for a window made by CreateMap, and that window carries
+    no coordinate system, so it cannot render an imported .dbd either way.
+
+    Pass an explicit factor (for example ``1e7``) when a caller really wants
+    TransCAD's 1e-7 lat/long grid; ``plot`` reports whichever factor was used.
     """
     choice = str(choice or "auto").strip().lower()
     if choice not in ("auto", ""):
         return float(choice)
-    samples = []
-    for value in (nodes or {}).values():
-        if value and len(value) >= 2:
-            samples.extend([abs(float(value[0])), abs(float(value[1]))])
-    for link in links or []:
-        for point in link.get("via") or []:
-            if point and len(point) >= 2:
-                samples.extend([abs(float(point[0])), abs(float(point[1]))])
-    if not samples:
-        return 1.0
-    top = max(samples)
-    if top < 1000:
-        return 1e7
     return 1.0
 
 
@@ -296,8 +288,9 @@ def main():
     ap.add_argument(
         "--coord-scale",
         default="auto",
-        help="auto (default: whole degrees are multiplied by 1e7, TransCAD's lat/long grid), "
-        "1 (write coordinates unchanged), or an explicit factor such as 1e7",
+        help="auto (default: write coordinates unchanged, so whole degrees stay degrees), "
+        "or an explicit factor such as 1e7 for TransCAD's 1e-7 lat/long grid. "
+        "Measured: 1e7-scale geometry imports as 0 records and paints nothing",
     )
     args = ap.parse_args()
 

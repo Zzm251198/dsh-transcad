@@ -849,3 +849,23 @@ Macro "tc_rename_layer" (map, layer, newname)
   RenameLayer(layer, newname, {})
   return({1, newname})
 endMacro
+
+// ---- 实验用：一次调用填充整张 OD 矩阵 -----------------------------------
+// path: .mtx 副本；ids: 行列 id 字符串数组（行列同序）；vals: 按行展开的 n*n 个数值。
+Macro "tc_matrix_fill" (path, ids, vals)
+
+  m = OpenMatrix(path, null, null)
+  cur = CreateMatrixCurrency(m, null, null, null, null)
+  n = ids.length
+  k = 1
+  done = 0
+  for i = 1 to n do
+    for j = 1 to n do
+      SetMatrixValue(cur, ids[i], ids[j], vals[k])
+      k = k + 1
+      done = done + 1
+    end
+  end
+  return({1, done, n})
+
+endMacro

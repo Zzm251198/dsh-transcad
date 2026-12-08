@@ -1,0 +1,46 @@
+{
+  "name": "style-overlay",
+  "note": "A thematic figure from a network's own attributes. Layer styling is refused on this build (SetLineStyle rejects every second argument, SetLineWidth answers 'returned an error. (1)') and an imported layer keeps only ID/Length/Dir, so width, colour and legend are composited in pixels here. Measured 2026-12-08 on 12 links: class 38 266 px changed, V/C 64 425 px changed.",
+  "steps": [
+    {
+      "id": "class-figure",
+      "tool": "style_overlay",
+      "args": {
+        "network": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r14\\\\net_graded.json",
+        "style": "class",
+        "bbox": "114.2292,22.7109,114.2628,22.7371",
+        "title": "路网等级 Link class",
+        "line_width": 3,
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r14\\\\thematic_class.png"
+      },
+      "expect": { "ok": true, "file_exists": true }
+    },
+    {
+      "id": "capacity-figure",
+      "tool": "style_overlay",
+      "args": {
+        "network": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r14\\\\net_graded.json",
+        "style": "vc",
+        "bbox": "114.2292,22.7109,114.2628,22.7371",
+        "title": "通行能力图 Volume / capacity",
+        "line_width": 3,
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r14\\\\thematic_vc.png"
+      },
+      "expect": { "ok": true, "file_exists": true }
+    },
+    {
+      "id": "on-imagery",
+      "tool": "style_overlay",
+      "args": {
+        "network": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r14\\\\net_graded.json",
+        "base": "C:\\\\Users\\\\ZZ\\\\Desktop\\\\插件\\\\_sandbox\\\\tiles\\\\longgang_center.png",
+        "geo": "C:\\\\Users\\\\ZZ\\\\Desktop\\\\插件\\\\_sandbox\\\\tiles\\\\longgang_center.json",
+        "style": "vc",
+        "title": "通行能力 Vehicle / capacity",
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r15\\\\on_tiles_vc.png"
+      },
+      "expect": { "ok": true },
+      "note": "base + geo reuses the mosaic's own bounds, so the geometry lands on the imagery without any guesswork."
+    }
+  ]
+}

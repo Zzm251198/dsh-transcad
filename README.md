@@ -6,7 +6,7 @@ TransCAD 是交通规划领域常用的桌面软件，功能完整，但操作�
 
 实现上不使用录屏与模拟点击。TransCAD 的自动化服务器对外只提供一个迟到绑定入口 `Function(名称, …参数)`，插件据此按名字调用 GISDK 函数，参数个数从引擎返回的报错文本反推（例如 `Expected 2 to 4, found 0.`）。调用过程可复现，出错时能定位到具体函数与实际发出的参数。
 
-**当前状态**：58 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
+**当前状态**：61 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 lib/index.js      cordis 插件：探测注册表，注册一行 stdio MCP 服务
@@ -73,7 +73,7 @@ Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANS
 | Environment | `tc_set_search_path`, `tc_set_units` |
 | Maps | `tc_open_map` (with `reuse`), `tc_close_map`, `tc_close_all_maps`, `tc_list_layers`, `tc_layer_info`, `tc_add_layer`, `tc_zoom`, `tc_redraw`, `tc_save_map`, `tc_export_image` — PNG/JPEG/GIF/TIFF/BMP are written natively, the format follows the file extension. |
 | Data | `tc_query`, `tc_records`, `tc_geofile_info`, `tc_import_shapefile`, `tc_coord_distance` |
-| Drawing | `tc_draw_network` — JSON route spec → shapefiles → import → layer on a map → pixels; `tc_draw_features` — GeoJSON points/lines/polygons → layers; `tc_calibrate_image` — georeference the user's own picture from its edges or two control points; `tc_make_taz` — zones + centroids + connectors; `tc_raster_to_lines` — trace roads out of an image; `tc_geo_pixels` — pixels ↔ lon/lat; `tc_analysis` — shortest paths + assignment; `tc_place_resolve` — browser URL or lon/lat → GCJ-02/WGS-84/BD-09; `tc_fetch_tiles` — georeferenced mosaic for the area |
+| Drawing | `tc_draw_network` — JSON route spec → shapefiles → import → layer on a map → pixels; `tc_draw_features` — GeoJSON points/lines/polygons → layers; `tc_style_overlay` — class / volume / V-C thematic figure with a legend (layer styling is refused on this build); `tc_calibrate_image` — georeference the user's own picture from its edges or two control points; `tc_make_taz` — zones + centroids + connectors; `tc_raster_to_lines` — trace roads out of an image; `tc_geo_pixels` — pixels ↔ lon/lat; `tc_analysis` — shortest paths + assignment; `tc_place_resolve` — browser URL or lon/lat → GCJ-02/WGS-84/BD-09; `tc_fetch_tiles` — georeferenced mosaic for the area |
 | Labelling | `tc_image_text` — draw titles/labels onto an exported PNG (`msyh`/`arial`/`times`/`consolas`), because TransCAD annotation text never reaches the pixels |
 | Desktop | `tc_activate`, `tc_screenshot`, `tc_gui_show`, `tc_gui_capture` |
 | Verification | `tc_verify_image`, `tc_plan_run` |

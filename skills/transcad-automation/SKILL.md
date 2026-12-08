@@ -97,6 +97,11 @@ tc_make_taz(geo=瓦片.json, roads=draw/roads.json, rows=4, cols=4, out=draw/taz
 #   每个面一片小区，质心取包围盒中心，面积按局部米制投影 + 鞋带公式算（实测 4 个 0.772 km² 象限）
 #   分区面一律按 ESRI 方向写出（外环顺时针、洞逆时针），导入后记录数应与 zones 相等：
 #   实测 4×4 网格 = 16 条、导入日志无 inside-out。想让面之间留缝再传 gap=0.006（占格边长比例）。
+tc_make_taz(from_roads=net.geojson, out=taz/blocks.shp)
+#   小区按**真实线网结构**切：路网当平面图，每个有界面（街区）一个小区，
+#   边界就是路段本身（不等距、带弯曲 via 都行），质心是面积加权中心、必在块内，
+#   连杆接到最近路网顶点。实测 4×4 规则网 → 9 小区；不规则弯曲网 → 9 小区、质心全在块内。
+#   不要在真实作业里用规则网格糊过去——网格只是没有路网数据时的占位。
 tc_draw_features(source=用户.geojson, map="$map", layer_prefix="Study ")
 tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.png, out=draw/a.json)
 ```
@@ -220,7 +225,7 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 先 `tc_geofile_info` 看 `names`/`candidates`（第 4 参该传什么一目了然）→ `tc_add_layer` 不传第 4 参让它自动解析 → 出图带 `changed`。像素没变时对比 `.shp` 的 bbox 与底图范围：坐标在 `(0,0)` 附近的局部数据需要 `scripts/relocate_shp.py` 平移后才能看见（示意位置，要跟用户说明）。
 
 **「按我给的线路把路网画到底图上」**
-一条命令：`tc_draw_network(spec=路网.json, map="$map", layer_prefix="Route ")` → 它把 JSON 编译成 shapefile、逐组 `ImportShapefile`、再逐组 `AddLayer`（第 4 参自动解析）。spec 里 `nodes{名:[经度,纬度]}`、`links[{id,from,to,via[[经度,纬度]…],klass,lanes,volume,capacity,speed}]`；`split_by:"klass"` 按等级拆文件，是绕开 `CreateTheme` 被拒、实现分档配色的替代手法（`volume/capacity` 落成 `VC` 字段，可在桌面端做宽度/颜色专题图）。坐标必须是度、且与底图同窗口；出图后必须看像素统计与图例，确认线条真的出现（实测 12 条走廊 → 3 个层、3948 色）。
+一条命令：`tc_draw_network(spec=路网.json, map="$map", layer_prefix="Route ")` → 它把 JSON 编译成 shapefile、逐组 `ImportShapefile`、再逐组 `AddLayer`（第 4 参自动解析）。spec 里 `nodes{名:[经度,纬度]}`、`links[{id,from,to,via[[经度,纬度]…],klass,lanes,volume,capacity,speed}]`；`split_by:"klass"` 按等级拆文件。坐标必须写**度**：内部会把度原样写进 shapefile（`coordinate_scale` 回显 1.0）；传 `coord_scale=1e7` 会得到 1e9 量级坐标、导入后 0 条记录。加完层会**自动 frame 到最后一个新图层**（`frame:false` 保留原视图），所以「一次 draw + 一次 export」就能看到几何——不 frame 时导出的是底图，字节数会和加层前一模一样。
 
 **「要做连通性/最短路/OD 矩阵」**
 `createNetwork`/`CreateMatrix`/`ShortestPath` 在本版都停在参数类型或建文件阶段（`Cannot create file …, location might be read-only`）。走 GUI 兜底：`tc_gui_show` → 人在 Network ▸ Create Network 里建网络 → 插件用 `tc_get` 回读 `GetViewNames`/`GetFields`/`GetRecordCount` 确认，再 `tc_export_image` 出图复核。
@@ -268,6 +273,10 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 - 导出图：tc_export_image 按扩展名直写 PNG/JPEG/GIF/TIFF/BMP（PNG 比 BMP 小两个数量级，不再经 Pillow 转码）；EMF 不支持。
 - 文字注记在本版不出像素（8 种字号键全被拒，"Arial|40" 虽返回 drawn 但导出图逐字节不变）；标题/标注请在导出后用 PIL 合成。
 - 图面文字：TransCAD 的 `AddAnnotation` 文字不出像素、版面图元也不可达；标题与注记改用 `tc_image_text` 在导出的 PNG 上合成（`font="msyh"` 可写中文，返回里会写明实际用到的字体文件）。
+- 分级配色走 `tc_style_overlay`：层本身改不了样式（`SetLineStyle`/`SetLineWidth` 被拒），且导入后只剩 ID/Length/Dir，所以宽度与颜色在画布上合成。`style=class` 一等级一色、`style=volume` 按流量渐变并加宽、`style=vc` 出通行能力图；叠瓦片底图用 `base` + `geo`，只给 `bbox` 就自建画布，图例与标题随图输出。实测 12 条线：class 改 38 266 px、vc 改 64 425 px。
+- `tc_make_taz` / `tc_analysis` / `tc_style_overlay` 三个入口都**直读 GeoJSON 真实线网**（`FeatureCollection` + `LineString`/`MultiLineString`），属性名不区分大小写（`LANES`/`Vol`/`Class`）。所以真实路网文件原样传入即可，不必先转成插件的 nodes+links 格式。
+- 矩阵：`tc_matrix_create(ids=["1"…"6"], values=[36 个数], out=…)` 复制 `Tutorial\ASSIGN.MTX` 后一次写满 n×n（实测 36 格、回读逐格相同）。id 必须是模板里已有的标签，不是位置；没有 `ids` 的矩阵仍然建不出来。
+- 底图脏了就隐藏图层：`tc_set_layer_visibility(layer="Highway", visible=false, map=…)` 会顺带 `RedrawMap`。**隐藏本身不重绘就导出，字节数一模一样**——这正是它过去看起来无效的原因。`DropLayer` 第二参永远被拒，删除图层这条路不通。
 
 ### 画一个面要素的轮廓（v0.21.0 新增）
 

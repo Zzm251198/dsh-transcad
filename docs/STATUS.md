@@ -1,6 +1,6 @@
 # Status — dsh-transcad
 
-Updated 2026-12-08 · version 0.24.1 · 58 tools · 55 plan steps
+Updated 2026-12-09 · version 0.26.0 · 61 tools · 59 plan steps
 Engine measured on: TransCAD 6.0 (build 6030), Windows, `C:\Program Files (x86)\TransCAD 6.0\tcw.exe`
 
 This page is the one-screen answer to "what can this plugin actually do". Every claim
@@ -35,6 +35,40 @@ Both are recorded in the script comments so the next person does not re-diagnose
 | P2-2 plan expressiveness | 55 step tools | `PLAN_TOOLS` |
 | P2-3 no GUI support | `tc_activate` / `tc_screenshot` / `tc_gui_capture` | `foreground`, PNG stats |
 
+## Latest round — real network geometry, five findings closed (0.26.0)
+
+Round four's eight findings, resolved as five fixes plus three confirmed boundaries.
+
+| Finding | Before | Now |
+| --- | --- | --- |
+| 5 text link ids | `float("L07")` aborted the whole TAZ build | `RID`/`RIDTXT` split: numbers stay numeric, ids stay readable; `net.json` goes straight in (9 zones) |
+| 8 "zero flow = one-way" | ambiguous; needed a second network file | default two-way, `one_way` opt-in, per-link `FWD`/`BWD`/`DIRS`; 0 flow now means the pair never used that link |
+| 6 matrix creation | copy a template by hand, fill cell by cell | `tc_matrix_create` copies + fills in one call: 36 cells written, full 6×6 read back identical |
+| 4 hidden layers do nothing | 51 555 B → 51 555 B after hiding 11 layers | the call works, the **redraw** was missing: 213 317 B → 92 737 B hidden, and back byte-for-byte when shown. `tc_set_layer_visibility` bundles both |
+| zones drawn as a straight grid | only a rectangular grid or hand-drawn polygons | `--from-roads`: one zone per block **enclosed by the real network**, boundaries are the links themselves, centroid area-weighted and inside its block |
+
+`DropLayer` exists (arity 2/2) but refuses every second argument, so hiding is the way to a
+clean figure. GeoJSON road files (`FeatureCollection` of `LineString`, attributes in any
+case) are now accepted by the zone builder, the assignment and the thematic overlay, so a
+real network goes in as it is: measured `real_net.geojson` → 9 blocks → 19 loaded links →
+class figure.
+
+## Latest round — drawing repaired (0.25.0)
+
+The third re-run produced a picture with the zone grid and no roads. Three separate
+faults, each fixed with a control measurement:
+
+| Fault | Evidence | Fix |
+| --- | --- | --- |
+| `tc_draw_network` scaled degrees by 1e7 | 1e9-unit geometry → `record_count: 0`, `rendering: empty`; the same geometry as degrees → 17 records ok | `_coord_factor` writes degrees unchanged; explicit `coord_scale=1e7` still available |
+| `AddLayer` never moves the window | export after adding: 129 259 B / 2 897 colours (the basemap); after `tc_frame_layer`: 8 586 B / 106 colours (the layer) | both draw tools frame the new layer by default (`frame: false` keeps the old scope) |
+| links render 1 px wide; styling is refused | `SetLineStyle` rejects every second argument, `SetLineWidth` → `returned an error. (1)` | new `tc_style_overlay`: class / volume / V-C grading with a legend, painted in pixels |
+
+`tc_style_overlay` turns the network JSON's own `klass / lanes / volume / capacity` into
+width, colour and legend on an optional base image — measured on 12 links: class 38 266 px
+changed, V/C 64 425 px changed. The capacity and volume figures the exercise asks for are
+producible now, even though no layer can carry the attributes.
+
 ## Latest round — imagery → zones → map (0.24.1)
 
 The last open todo was "the mosaic is never consumed by the zones". It is a measured chain
@@ -63,12 +97,14 @@ Groups are the way a task arrives in practice, not the order of implementation.
 | Open / inspect a drawing | `tc_open_map` `tc_list_layers` `tc_layer_info` `tc_status` | `.map` only; live window list; 27-record county layer reads in one call |
 | Compose a new drawing | `tc_add_layer` `tc_rename_layer` `tc_save_map` | clone a `.map`, add `.dbd` layers, save under a new name |
 | Frame the view | `tc_zoom` `tc_zoom_scope` `tc_frame_layer` | `ZoomMap(map, factor)` 0.45–400; scope framing by `GetLayerScope` |
-| Draw graphics on the map | `tc_annotate_line` `tc_area_draw` `tc_area_drop` | post-call image diff proves pixels changed; handles returned for removal |
+| Draw graphics on the map | `tc_annotate_line` `tc_area_draw` `tc_area_drop` `tc_style_overlay` | post-call image diff proves pixels changed; handles returned for removal; `tc_style_overlay` paints class / volume / V-C figures with a legend from the network's own attributes |
 | Import geometry | `tc_import_shapefile` `tc_draw_features` `tc_draw_network` | `.shp` → `.dbd` family; **attributes are dropped**, schema is `ID/Length/Dir` |
 | Read data | `tc_layer_records` `tc_records` `tc_layer_info` | fields + counts always; row bodies blocked (see below) |
 | Export data | `tc_export_table` | layer → CSV (37 columns) and matrix → CSV, cross-checked against `tc_matrix_cell` |
 | Run analysis | `tc_route` `tc_route_between` `tc_analysis` | shortest path + all-or-nothing assignment, `link_trips_assigned`, max V/C |
-| Build zones | `tc_make_taz` | grid or polygon TAZ + centroids + connectors; `geo` from `tc_fetch_tiles` makes the grid inherit the imagery bounds, and every ring is wound clockwise so a 4×4 grid arrives as 16 records (not 12) |
+| Build zones | `tc_make_taz` | grid or polygon TAZ + centroids + connectors; `from_roads` cuts one zone per block enclosed by the real network (boundaries are the links, centroid inside its block); `geo` from `tc_fetch_tiles` inherits the imagery bounds; every ring is wound clockwise so a 4×4 grid arrives as 16 records (not 12) |
+| Matrices | `tc_matrix_create` `tc_matrix_cell` `tc_matrix_set` `tc_matrix_values` | create by copying a template and filling n×n in one macro call (36 cells, readback identical); cells are addressed by String ids |
+| Layer visibility | `tc_set_layer_visibility` | show/hide one layer and redraw; hiding Highway moves the export from 213 317 B / 3 145 colours to 92 737 B / 1 323 |
 | Turn imagery into vectors | `tc_fetch_tiles` `tc_calibrate_image` `tc_geo_pixels` `tc_raster_to_lines` | georeferenced mosaic, bore-sight calibration, centre-line tracing |
 | Finish a sheet | `tc_image_text` `tc_export_image` | title/subtitle/footer composited in pixels; BITMAP/PNG/JPEG/GIF/TIFF |
 | Watch the GUI | `tc_activate` `tc_screenshot` `tc_gui_capture` `tc_gui_show` `tc_dialogs` | foreground bool, PrintWindow capture, watchdog log |
