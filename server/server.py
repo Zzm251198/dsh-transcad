@@ -38,7 +38,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.23.0"
+VERSION = "0.24.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -1217,12 +1217,22 @@ def tool_add_layer(args: dict[str, Any]) -> dict[str, Any]:
         }
     ok, layers = DRIVER.try_call("GetMapLayers", name, None)
     names = layers[0] if ok and isinstance(layers, tuple) and layers and isinstance(layers[0], tuple) else ()
-    return {
+    actual = str(added) if added is not None else layer
+    found = [str(n) for n in names]
+    record_ok, records = DRIVER.try_call("GetRecordCount", actual, None)
+
+    # Measured: for a .dbd that arrived through ImportShapefile the engine ignores
+    # the requested layer name and reuses the table name inside the file, then
+    # disambiguates a second mount as "name:2". The layer really is on the map, so
+    # report both names instead of calling the add unconfirmed.
+    result: dict[str, Any] = {
         "ok": True,
         "map": name,
-        "layer": str(added) if added is not None else layer,
+        "layer": actual,
+        "requested_layer": layer,
+        "renamed_by_engine": actual != layer,
         "layers": _jsonable(names),
-        "confirmed": layer in [str(n) for n in names],
+        "confirmed": actual in found or layer in found,
         "file": source,
         "layer_in_file": used,
         "layer_in_file_source": "explicit" if explicit else ".des feature table",
@@ -1230,6 +1240,25 @@ def tool_add_layer(args: dict[str, Any]) -> dict[str, Any]:
         "locked": layout["locked"],
         "path_info": path_info,
     }
+    if record_ok:
+        result["record_count"] = records
+        if records == 0:
+            # Measured: a window made by tc_create_map carries no coordinate system,
+            # and an imported .dbd carries none either, so the pair reads 0 records
+            # and paints nothing. The same .dbd on a map that does have one (any
+            # shipped .map) reads its rows normally.
+            result["rendering"] = "empty"
+            result["hint"] = (
+                "the layer is registered but reads 0 records: this window has no "
+                "coordinate system, and neither does a .dbd made by ImportShapefile. "
+                "Open a base .map that has one (tc_open_map) and add the layer there, "
+                "or mount it on a map that already draws data."
+            )
+        else:
+            result["rendering"] = "ok"
+    if actual != layer:
+        result["rename_hint"] = f"tc_rename_layer(map='{name}', layer='{actual}', name='{layer}')"
+    return result
 
 
 def tool_geofile_info(args: dict[str, Any]) -> dict[str, Any]:
@@ -1315,6 +1344,22 @@ def tool_import_shapefile(args: dict[str, Any]) -> dict[str, Any]:
             "AddLayer's 4th argument is the feature table name from the .des, not the layer "
             "name and not the file stem; tc_add_layer now resolves it automatically."
         ),
+        # Measured on both a generated shapefile (10 .dbf columns) and the shipped
+        # Roads.shp: the imported layer exposes ID, Length and Dir only, and the third
+        # argument that might ask for more ("Attributes", 1, true) answers
+        # 'Parameter 3 has wrong type'. AddRecords is the only writer of extra fields
+        # and it is blocked here with 'dberr, 901'. So say this plainly instead of
+        # letting a caller hunt for attributes that were never carried over.
+        "attributes": {
+            "kept": ["ID", "Length", "Dir"],
+            "source_columns_dropped": True,
+            "reason": (
+                "ImportShapefile on this build keeps three columns of its own and does not "
+                "copy the .dbf attributes; its third argument accepts only null, and "
+                "AddRecords (the only writer of extra fields) fails with 'dberr, 901' and "
+                "leaves the session needing a restart"
+            ),
+        },
         "path_info": dbd_info,
     }
 
@@ -1884,16 +1929,29 @@ def tool_create_map(args: dict[str, Any]) -> dict[str, Any]:
     """
     name = _require(args.get("name"), "name")
     try:
-        x, y = int(round(float(args["x"]))), int(round(float(args["y"])))
+        x_in, y_in = float(args["x"]), float(args["y"])
         width, height = float(args["width"]), float(args["height"])
     except (KeyError, TypeError, ValueError):
         return {
             "ok": False,
             "kind": "wrong_argument_type",
-            "message": "x and y are integers in map units; width and height are reals in the same units",
+            "message": "x and y are the scope centre; width and height are reals in the same units",
         }
     if width <= 0 or height <= 0:
         return {"ok": False, "kind": "wrong_argument_type", "message": "width and height must be positive"}
+    # Two spellings reach this tool: whole degrees (what tiles, GeoJSON and every
+    # gazetteer speak) and TransCAD's native 1e-7 degree grid (what Coord and Scope
+    # want). Magnitude decides, so a caller can pass 114.246 or 1142460000 and mean the
+    # same place. Without this the map opened at 114.246 native units - a spot 1e7 times
+    # too small - and every layer added afterwards fell outside it. The scaling happens
+    # before the integer rounding on purpose: rounding first turns 114.246 into 114.
+    unit = "native"
+    if abs(x_in) < 1000 and abs(y_in) < 1000:
+        x, y = int(round(x_in * 1e7)), int(round(y_in * 1e7))
+        width, height = width * 1e7, height * 1e7
+        unit = "degrees->1e-7"
+    else:
+        x, y = int(round(x_in)), int(round(y_in))
     db = ensure_macro_db()
     try:
         result = DRIVER.macro("tc_create_map", db, name, x, y, width, height)
@@ -1905,6 +1963,7 @@ def tool_create_map(args: dict[str, Any]) -> dict[str, Any]:
             "kind": "engine_rejected",
             "name": name,
             "scope": [x, y, width, height],
+            "unit_interpretation": unit,
             "result": result,
             "hint": "the x/y must be inside the coordinate system TransCAD expects for this data (1e-7 degrees on lat/long)",
             "ui_database": db,
@@ -1916,8 +1975,16 @@ def tool_create_map(args: dict[str, Any]) -> dict[str, Any]:
         "name": name,
         "map": str(opened),
         "scope": [x, y, width, height],
+        "unit_interpretation": unit,
         "open_maps": live,
         "confirmed": any(str(opened) == m for m in live),
+        "coordinate_system": "none",
+        "rendering_note": (
+            "a created window has no coordinate system of its own. Layers that carry "
+            "one (any shipped .dbd) paint after an explicit tc_frame_layer; layers whose "
+            "coordinates have none, such as a .dbd made by ImportShapefile, read 0 "
+            "records and paint nothing here - mount those on an opened .map instead"
+        ),
         "ui_database": db,
     }
 

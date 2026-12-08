@@ -46,26 +46,52 @@ def haversine_miles(a, b):
 
 
 def path_of(link, nodes):
-    """Full vertex list for a link: from-node, optional via points, to-node."""
+    """Full vertex list for a link: from-node, optional via points, to-node.
+
+    Node keys are matched both ways: a spec that writes "from": 1 against nodes
+    keyed "1" used to die with "references unknown node 1", which said nothing
+    about the real cause (a type mismatch, not a missing node).
+    """
     try:
         start = nodes[link["from"]]
         end = nodes[link["to"]]
-    except KeyError as exc:
-        raise SystemExit("link %r references unknown node %s" % (link.get("id"), exc))
+    except KeyError:
+        try:
+            start = nodes[str(link["from"])]
+            end = nodes[str(link["to"])]
+        except KeyError as exc:
+            raise SystemExit("link %r references unknown node %s" % (link.get("id"), exc))
     via = [[float(p[0]), float(p[1])] for p in link.get("via") or []]
     return [[float(start[0]), float(start[1])]] + via + [[float(end[0]), float(end[1])]]
 
 
-def build(links, nodes):
-    """Attach geometry, length and volume/capacity ratio to every link."""
+def build(links, nodes, inv=1.0):
+    """Attach geometry, length and volume/capacity ratio to every link.
+
+    ``inv`` is 1/coord_factor: the vertices have already been scaled into TransCAD's
+    1e-7 degree grid, but haversine wants whole degrees. Without it a 1 km link
+    reported 3 385 miles, because 114.23e7 was read as a latitude.
+    """
     out = []
-    for link in links:
+    for index, link in enumerate(links, start=1):
         pts = path_of(link, nodes)
-        length = sum(haversine_miles(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
+        length = sum(
+            haversine_miles([pts[i][0] * inv, pts[i][1] * inv], [pts[i + 1][0] * inv, pts[i + 1][1] * inv])
+            for i in range(len(pts) - 1)
+        )
         cap = float(link.get("capacity") or 0) or 1.0
         vol = float(link.get("volume") or 0)
+        # A readable id ("Longxiang Ave 1") used to crash int(); the numeric column
+        # cannot hold it anyway, so the number falls back to the ordinal and the
+        # text lands in NAME instead.
+        raw_id = link.get("id")
+        try:
+            number = int(raw_id)
+        except (TypeError, ValueError):
+            number = int(link.get("link_id") or index)
         out.append({
-            "id": int(link.get("id") or 0),
+            "id": number,
+            "name": str(link.get("name") or raw_id or ""),
             "from": str(link.get("from") or ""),
             "to": str(link.get("to") or ""),
             "klass": str(link.get("klass") or "Arterial"),
@@ -169,7 +195,7 @@ def _shp_header_layout(xmin, ymin, xmax, ymax, total_words):
 
 
 DBF_FIELDS = [
-    ("ID", "N", 6, 0), ("FROM", "C", 8, 0), ("TO", "C", 8, 0),
+    ("ID", "N", 6, 0), ("NAME", "C", 24, 0), ("FROM", "C", 8, 0), ("TO", "C", 8, 0),
     ("KLASS", "C", 16, 0), ("LANES", "N", 3, 0), ("VOLUME", "N", 10, 0),
     ("CAP", "N", 10, 0), ("VC", "N", 7, 3), ("SPEED", "N", 6, 0),
     ("LENMI", "N", 10, 3),
@@ -179,9 +205,9 @@ DBF_FIELDS = [
 # CAP, which build() stores as "capacity"; that mismatch raised KeyError after
 # the .shp and .shx were already on disk, leaving a 0-byte .dbf behind.
 DBF_KEYS = {
-    "ID": "id", "FROM": "from", "TO": "to", "KLASS": "klass", "LANES": "lanes",
-    "VOLUME": "volume", "CAP": "capacity", "VC": "vc", "SPEED": "speed",
-    "LENMI": "lenmi",
+    "ID": "id", "NAME": "name", "FROM": "from", "TO": "to", "KLASS": "klass",
+    "LANES": "lanes", "VOLUME": "volume", "CAP": "capacity", "VC": "vc",
+    "SPEED": "speed", "LENMI": "lenmi",
 }
 
 
@@ -204,10 +230,11 @@ def dbf_bytes(records):
             value = rec[DBF_KEYS[name]]
             if kind == "N":
                 text = ("%.*f" % (dec, float(value))) if dec else str(int(float(value)))
+                body += text.encode("ascii", "replace")[:width].rjust(width)
             else:
-                text = str(value)
-            body += text.encode("ascii", "replace")[:width].rjust(width) if kind == "N" \
-                else text.encode("ascii", "replace")[:width].ljust(width)
+                # GBK, matching the .cpg: road names here are Chinese, and ascii
+                # turned every one of them into a row of question marks.
+                body += str(value).encode("gbk", "replace")[:width].ljust(width)
     return head + body + b"\x1a"
 
 
@@ -228,9 +255,37 @@ def write_set(path, records):
     with open(stem + ".dbf", "wb") as fh:
         fh.write(dbf_bytes(records))
     with open(stem + ".cpg", "w", encoding="ascii") as fh:
-        fh.write("UTF-8")
+        fh.write("936")   # .dbf text columns are written in GBK (see dbf_bytes)
     check_set(stem, records)   # never hand a corrupt index to the importer
     return [stem + e for e in (".shp", ".shx", ".dbf", ".cpg")]
+
+
+def _coord_factor(nodes, links, choice):
+    """Decide the scale factor that turns the JSON coordinates into TransCAD's grid.
+
+    TransCAD stores lat/long in 1e-7 degrees, while GeoJSON, tiles and every gazetteer
+    speak whole degrees. Feeding degrees straight in puts the network 1e7 times too
+    small, which looks like "the layer vanished" rather than a unit problem. The
+    magnitude tells the two apart: a real longitude never exceeds 180, and a 1e-7 grid
+    value never falls below 1e5.
+    """
+    choice = str(choice or "auto").strip().lower()
+    if choice not in ("auto", ""):
+        return float(choice)
+    samples = []
+    for value in (nodes or {}).values():
+        if value and len(value) >= 2:
+            samples.extend([abs(float(value[0])), abs(float(value[1]))])
+    for link in links or []:
+        for point in link.get("via") or []:
+            if point and len(point) >= 2:
+                samples.extend([abs(float(point[0])), abs(float(point[1]))])
+    if not samples:
+        return 1.0
+    top = max(samples)
+    if top < 1000:
+        return 1e7
+    return 1.0
 
 
 def main():
@@ -238,18 +293,30 @@ def main():
     ap.add_argument("spec", help="path to the network JSON")
     ap.add_argument("-o", "--out", required=True, help="output .shp path (or stem when --split-by)")
     ap.add_argument("--split-by", default="", help="field to split into one file set per value")
+    ap.add_argument(
+        "--coord-scale",
+        default="auto",
+        help="auto (default: whole degrees are multiplied by 1e7, TransCAD's lat/long grid), "
+        "1 (write coordinates unchanged), or an explicit factor such as 1e7",
+    )
     args = ap.parse_args()
 
-    with open(args.spec, "r", encoding="utf-8") as fh:
+    with open(args.spec, "r", encoding="utf-8-sig") as fh:
         spec = json.load(fh)
     nodes = spec.get("nodes") or {}
-    records = build(spec.get("links") or [], nodes)
+    factor = _coord_factor(nodes, spec.get("links") or [], args.coord_scale)
+    if factor != 1:
+        nodes = {k: [v[0] * factor, v[1] * factor] for k, v in nodes.items() if v and len(v) >= 2}
+        for link in spec.get("links") or []:
+            if link.get("via"):
+                link["via"] = [[p[0] * factor, p[1] * factor] for p in link["via"] if p and len(p) >= 2]
+    records = build(spec.get("links") or [], nodes, inv=1.0 / factor)
     if not records:
         raise SystemExit("no links in %s" % args.spec)
 
     if not args.split_by:
         files = write_set(args.out, records)
-        print(json.dumps({"ok": True, "files": files, "links": len(records)}, ensure_ascii=False))
+        print(json.dumps({"ok": True, "files": files, "links": len(records), "coord_factor": factor}, ensure_ascii=False))
         return
 
     groups = {}
@@ -260,7 +327,7 @@ def main():
     for key, recs in sorted(groups.items()):
         safe = "".join(ch if ch.isalnum() or ch in "-_" else "_" for ch in key)
         written[key] = write_set("%s_%s.shp" % (stem, safe), recs)
-    print(json.dumps({"ok": True, "groups": written, "links": len(records)}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "groups": written, "links": len(records), "coord_factor": factor}, ensure_ascii=False))
 
 
 if __name__ == "__main__":
