@@ -32,7 +32,7 @@ TransCAD 的自动化服务器只暴露迟到绑定的 `Function(函数名, ...�
 | 已验证 | `SetSearchPath` / `SetMapUnits` / `OpenMap`（**仅 .map**）/ `GetMapNames` / `GetMapLayers` / `GetLayerNames` / `GetViewNames` / `GetLayerInfo` / `GetFields` / `GetRecordCount` / `AddLayer` / `ImportShapefile` / `GetFileInfo` / `GetDistance` / `ZoomMap` / `RedrawMap` / `SetWindowSizePixels` / `SaveMapToImage` / `SaveMap` / `CloseMap` | 直接用 `tc_*` 工具 |
 | 组合出图（推荐主路径） | 开底图 → `tc_add_layer` 加 `.dbd` 图层 → `RedrawMap` → 出图 → `SaveMap` 另存 | 这是本版"造新图"的唯一可用路径，已端到端验证 |
 | 本版拒绝 | `CreateMap`（需原生 Scope，迟到绑定造不出来）、`SelectByQuery`（任何方言都报 syntax）、记录正文读取、`AddAnnotation`、`CreateTheme`、`CreateLegend`、`CreateTable`、几何/样式原语、`CreateMatrix`（第 1 参要 COM 对象）、`createNetwork`/`CreateRouteSystem`（卡在 "location might be read-only"） | 返回引擎原文错误 + `kind`；换路线，别硬试 |
-| GUI 兜底（人机混合） | `tc_gui_show`（把隐藏的 `tcFrame` 窗口亮出来，不抢前台）、`tc_gui_capture`（PrintWindow 截图，窗口被盖住也拿得到）、`tc_activate`、`tc_screenshot` | API 不肯做的对话框（建网络、建图、专题图、样式）由人点，插件负责亮窗口 + 截图 + 回读状态 |
+| GUI 兜底（人机混合） | `tc_activate`（把 `tcw.exe` 窗口置前并回报是否真到前台）、`tc_screenshot`（窗口截图 + 像素统计）、`tc_dialogs`（看门狗抓到的模态框原文） | API 不肯做的对话框（建网络、建图、专题图、样式）由人点，插件负责亮窗口 + 截图 + 回读状态 |
 | 逃生口 | 其余全部 GISDK 函数 | `tc_signature` 探 arity → `tc_call` 传位置参数；坐标写成 `[x, y]` |
 | **宏路线（新，覆盖另一半）** | 宏在 TransCAD 进程内跑，`Scope` / `CreateMap` / `CreateNetwork` / `ShortestPath` / `GetFieldValues` 这些 COM 够不着的函数在这里是一等公民 | `tc_macro_build`（rscc 编译 `gisdk/tc_lib.rsc`）→ `tc_macro("tc_rec_count", ["County"])`；失败时看返回里的 `dialogs` |
 
@@ -197,7 +197,7 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 
    **取景用 `tc_frame_layer(layer)`**：它走 `GetLayerScope` + `SetMapScope`，是唯一不用算投影的定位方式（实测 `tc_frame_layer("Highway")` 后出图 151 212 字节、3 047 色、blank 0.47）。要按中心点取景用 `tc_zoom_scope(x, y, width, height)`——**坐标单位跟随地图投影**：投影地图是英尺/米，经纬度地图是 1e-7 度；传错量级的点会得到 `you have entered a point that is not valid`。
 
-   7. **在图上画线用 `tc_annotate_line(map, points=[x1,y1,x2,y2], color=[r,g,b], width)`**：走宏里的 `AddAnnotation "Polyline"`，COM 路线永远只会回 `error (0)`。三个实测约束——`Points` 必须是 `Coord` 对象（传 `{x,y}` 数组报 `must be of type coordinate`）、地图参数必须写成 `Map|窗口名`（空首参不报错但画不到导出图里）、`ColorRGB` 是 0–65535 通道（工具会把 0–255 自动 ×257；直接传 255 会得到近黑色）。画完 `tc_export_image` 才能看到，注解不会写进 `SaveMap` 的 .map。
+   7. **不要试图在图上画注记**：`AddAnnotation "Polyline"` 返回 `[1, "drawn"]` 但导出图像素逐字节不变（同一会话里跨 20 万单位的长线也一样），经纬度地图上 `Coord` 是整数值、连 1e-5 度都表达不了。这条工具已移除；要线条就写 GeoJSON 走 `tc_draw_features`，要配色成品图走 `tc_style_overlay`。
 
    8. **最短路用 `tc_route(layer, node_layer)`**：一次调用完成 `createNetwork` → 取节点 → `ShortestPath` → `PathCoords` → 把路径画成红线。实测 `tc_route(layer="Highway", node_layer="CDF Node Layer")` 返回 `distance 13632472.0 / links 40 / nodes 901`。两个坑：`createNetwork` 要求链接层是当前层，且第 1 参必须留空（写 `"Map|名字"` 报 `Could not load set`）；宏里**不要用块式 `if ... then`**——`if nc <= 0 then` 在 `nc = 901` 时也会进分支，曾让我误判"节点层为空"好几轮。终点目前取节点层首尾节点（宏参数传进来的 `Coord` 不生效，字面量 `Coord(0,0)` 才找得到节点）。
 5. **窗口尺寸受桌面限制**：客户区比请求少 1–2 像素（`min_size` 已内置 ±2px 容差）；超过桌面工作区时结果给出 `clamped: {requested, actual, desktop, reason}`。看到 `clamped` 就按 `actual` 重写 `min_size`。

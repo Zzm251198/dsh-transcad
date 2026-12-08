@@ -6,7 +6,7 @@ TransCAD 是交通规划领域常用的桌面软件，功能完整，但操作�
 
 实现上不使用录屏与模拟点击。TransCAD 的自动化服务器对外只提供一个迟到绑定入口 `Function(名称, …参数)`，插件据此按名字调用 GISDK 函数，参数个数从引擎返回的报错文本反推（例如 `Expected 2 to 4, found 0.`）。调用过程可复现，出错时能定位到具体函数与实际发出的参数。
 
-**当前状态**：61 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
+**当前状态**：53 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 lib/index.js      cordis 插件：探测注册表，注册一行 stdio MCP 服务
@@ -72,10 +72,10 @@ Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANS
 | Escape hatch | `tc_call` (any GISDK function), `tc_signature` (arity as min/max), `tc_run_macro` |
 | Environment | `tc_set_search_path`, `tc_set_units` |
 | Maps | `tc_open_map` (with `reuse`), `tc_close_map`, `tc_close_all_maps`, `tc_list_layers`, `tc_layer_info`, `tc_add_layer`, `tc_zoom`, `tc_redraw`, `tc_save_map`, `tc_export_image` — PNG/JPEG/GIF/TIFF/BMP are written natively, the format follows the file extension. |
-| Data | `tc_query`, `tc_records`, `tc_geofile_info`, `tc_import_shapefile`, `tc_coord_distance` |
+| Data | `tc_layer_records`, `tc_geofile_info`, `tc_import_shapefile`, `tc_coord_distance` |
 | Drawing | `tc_draw_network` — JSON route spec → shapefiles → import → layer on a map → pixels; `tc_draw_features` — GeoJSON points/lines/polygons → layers; `tc_style_overlay` — class / volume / V-C thematic figure with a legend (layer styling is refused on this build); `tc_calibrate_image` — georeference the user's own picture from its edges or two control points; `tc_make_taz` — zones + centroids + connectors; `tc_raster_to_lines` — trace roads out of an image; `tc_geo_pixels` — pixels ↔ lon/lat; `tc_analysis` — shortest paths + assignment; `tc_place_resolve` — browser URL or lon/lat → GCJ-02/WGS-84/BD-09; `tc_fetch_tiles` — georeferenced mosaic for the area |
 | Labelling | `tc_image_text` — draw titles/labels onto an exported PNG (`msyh`/`arial`/`times`/`consolas`), because TransCAD annotation text never reaches the pixels |
-| Desktop | `tc_activate`, `tc_screenshot`, `tc_gui_show`, `tc_gui_capture` |
+| Desktop | `tc_activate`, `tc_screenshot`, `tc_dialogs` |
 | Verification | `tc_verify_image`, `tc_plan_run` |
 | Coverage | `tc_functions` - the 92-name GISDK matrix (arity + status), prose in `docs/COVERAGE.md` |
 | Finished map | `tc_export_image` + `tc_image_text` - one plan from an open map to a titled PNG (`examples/finished-map.json`) |
@@ -106,7 +106,7 @@ tc_import_shapefile(shp, out.dbd)   → names{layer_name,node_table,feature_tabl
 tc_open_map(base.map)               → tc_add_layer(map, layer, out.dbd)     # argument 4 optional
 ```
 
-`tc_layer_info` then reads the attributes and record count (measured: 17 links with `ID/Length/Dir`), and `tc_records` states plainly that row bodies are unreachable.
+`tc_layer_info` then reads the attributes and record count (measured: 17 links with `ID/Length/Dir`); row bodies stay unreachable, which is why the probe tool for them was dropped in 0.27.0.
 
 **If the new layer stays invisible**, the data and the base map live in different coordinate windows — measured case: a hand-authored network with bbox `0..3.4 × 0..2.9`. Framing is available now (`tc_frame_layer(layer)` uses `GetLayerScope` + `SetMapScope`, and `tc_zoom_scope` takes a centre and size in the map's own units: feet or metres on a projected sheet, 1e-7 degrees on a lat/long one). A layer whose geometry sits a whole projection away from the base map still needs translating, so `scripts/relocate_shp.py` moves the geometry into a window that can be framed:
 
@@ -191,9 +191,9 @@ The automation server starts `tcw.exe` with its frame window **hidden**, and the
 
 | Tool | What it does | Proof on this machine |
 | --- | --- | --- |
-| `tc_gui_show` | `ShowWindow` + `SetWindowPos(… SWP_NOACTIVATE)`: window on screen, foreground untouched | `visible: true`, `foreground_unchanged: true` |
-| `tc_gui_capture` | `PrintWindow` + `GetDIBits`: pixels even while covered, unfocused or hidden | 1440×753, 1195 colours, `print_window: true` |
-| `tc_route` | `createNetwork` → nodes → `ShortestPath` → `PathCoords` → red polyline on the map | distance 13 632 472, 40 links, 901 nodes, path drawn |
+| `tc_activate` | foreground the `tcw.exe` frame and report whether it got there | `foreground: true` |
+| `tc_screenshot` | capture the frame rectangle to a PNG with pixel statistics | PNG + `distinct_colors` |
+| `tc_route_between` | `createNetwork` → `ShortestPath` → `PathCoords` → red polyline on the map | distance 13 632 472, 40 links, 901 nodes, path drawn |
 
 Measured walls around full GUI automation: `GetMenu` is null (no menu to drive), `ShowDbox` answers `0x80010105 RPC server is busy` from the COM client, `RunUIMacro`/`RunMacro` are not GISDK `Function`s, and coordinate clicking lands on the harness chat window because it takes the foreground. The dependable shape is therefore **plugin shows the window → a person clicks the dialog → plugin reads the result back** (`GetViewNames`, `GetMapLayers`, `tc_export_image`). Details in [docs/GUI-HYBRID.md](docs/GUI-HYBRID.md).
 
@@ -203,7 +203,7 @@ Measured walls around full GUI automation: `GetMenu` is null (no menu to drive),
 * The map window is the export surface, so `tc_export_image` sizes the window; there is no headless rasteriser. A request taller than the desktop comes back shorter, and the result reports the size actually produced in `clamped: {requested, actual, desktop, reason}`.
 * Record bodies are unreadable (row handles need a selection). Field names and record counts are available.
 * `.map` layers are whatever the file defines — layer names come from the map, not from the data file name.
-* `tc_activate` / `tc_screenshot` only target top-level windows owned by `tcw.exe`. When the frame is hidden, `tc_gui_show` is what makes it visible; `tc_gui_capture` reads it even when it is not.
+* `tc_activate` / `tc_screenshot` only target top-level windows owned by `tcw.exe`; `tc_activate` both shows the hidden frame and reports whether it reached the foreground.
 * This package ships no TransCAD binaries and no licence; it drives what is installed.
 
 ## The GISDK macro route (v0.5.0)
@@ -235,12 +235,13 @@ open); `GetRecordCount`/`GetFields` address **views**, not maps.
 
 ### Traffic modelling (v0.7.0)
 
-`tc_route(layer, node_layer)` builds the network, routes between two nodes and draws the
-path, all in one call:
+`tc_route_between(layer, node_layer, x1, y1, x2, y2)` builds the network, routes between two
+chosen points and draws the path in one call:
 
 ```
-tc_route(layer="Highway", node_layer="CDF Node Layer")
-# -> distance 13632472.0, links 40, from_node 48365, to_node 9678, nodes 901, drawn true
+tc_route_between(layer="Highway", node_layer="CDF Node Layer",
+                 x1=-70113300, y1=41295200, x2=-71060000, y2=42360000)
+# distance 13632472.0, links 40, start_candidates 2, end_candidates 1, snap_radius 316800
 ```
 
 It chains `createNetwork` → `LocateNearestRecords` + `rh2id` → `ShortestPath` →
@@ -256,8 +257,7 @@ Full evidence, including every engine sentence quoted verbatim: [docs/MACRO-ROUT
 
 ### Routing between two points (v0.8.0)
 
-`tc_route` uses the node layer's first and last node. When the trip matters, pass the
-endpoints:
+`tc_route_between` takes both endpoints explicitly, so the trip is whatever you ask for:
 
 ```python
 tc_route_between(layer="Highway", node_layer="CDF Node Layer",
@@ -267,11 +267,10 @@ tc_route_between(layer="Highway", node_layer="CDF Node Layer",
 
 Coordinates are in the map's own units, which for lat/long data means 1e-7 degrees
 (`-70113300` is -70.1133). Each point is snapped to the nearest node within 5 miles, then
-`createNetwork -> ShortestPath -> PathCoords -> AddAnnotation` runs exactly as in
-`tc_route`. `tc_macro("tc_nodes_probe", ["CDF Node Layer"])` returns the `Lon`/`Lat` of
+`createNetwork -> ShortestPath -> PathCoords -> AddAnnotation` runs the same way each time. `tc_macro("tc_nodes_probe", ["CDF Node Layer"])` returns the `Lon`/`Lat` of
 the first two nodes when you need a valid point to start from.
 
-### Starting a drawing from nothing (v0.9.0)
+### Starting a drawing from nothing (v0.9.0, tool removed in 0.27.0)
 
 ```python
 tc_create_map(name="Boston Test", x=-71060000, y=42360000, width=40000, height=40000)
@@ -295,9 +294,10 @@ rule: the currency call wants the opened matrix as argument 1, and the value cal
 ids rather than positions. Verified on the tutorial file `BASEOD.MTX`, cell `("1","1") =
 6712.70751953125`.
 
-Creating a matrix from scratch is still open: `CreateMatrix` rejects every row-specification
-shape tried, and the currency call is documented nowhere, so its four remaining arguments are
-unproven.
+`CreateMatrix` still rejects every row-specification shape tried, so a matrix is born as a
+copy of a shipped `.mtx` filled through the `tc_matrix_fill` macro: `tc_matrix_create(ids,
+values, out)` writes the whole n×n block in one call (measured 36 cells, 6×6 read back
+identical).
 
 | `tc_matrix_values` | read a block of cells (rows x columns, both id arrays) |
 | `tc_layer_records` | read record values: field list plus one value row per record |
@@ -306,11 +306,10 @@ unproven.
 
 ## Area geometry (v0.21.0)
 
-`GetArea(id)` returns a polygon's rings, so one area record can be drawn without
-exporting anything: `tc_area_draw(map, layer, id, frame=true)` prints the outline as
-an annotation and reports the vertex count plus the integer handle that
-`tc_area_drop(map, handle)` erases. Line and point records have no equivalent generic
-reader on this build - use `tc_export_shapefile(..., rewrite=true)` for those.
+`GetArea(id)` returns a polygon's rings, so one area record can be read without exporting
+anything: `tc_area_draw(map, layer, id, frame=true)` reports the vertex count and draws the
+outline for a visual check. Line and point records have no equivalent generic reader on this
+build - use `tc_export_shapefile(..., rewrite=true)` for those.
 
 `tc_functions()` reports the measured state of every GISDK name the plugin knows
 (48 ready / 11 macro-only / 15 blocked / 8 untested / 10 undefined of 92).

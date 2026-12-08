@@ -1,6 +1,6 @@
 {
   "name": "dsh-transcad",
-  "version": "0.26.0",
+  "version": "0.27.0",
   "description": "Drives the installed TransCAD desktop app from DeepSeek Harness: one MCP server (GISDK over COM AutomationServer) plus a drawing-step execution skill with image-level verification.",
   "type": "module",
   "license": "MIT",

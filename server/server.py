@@ -39,7 +39,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.26.0"
+VERSION = "0.27.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -2066,135 +2066,6 @@ def tool_frame_layer(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "layer": layer, "framed": True, "ui_database": db}
 
 
-def tool_route(args: dict[str, Any]) -> dict[str, Any]:
-    """Build a network from a link layer, route between two nodes, draw the path.
-
-    The whole traffic-analysis backbone in one call: `createNetwork` on the link
-    layer, `LocateNearestRecords` on the node layer to get node ids through `rh2id`,
-    `ShortestPath` for {distance, links, directions}, then `PathCoords` + a polyline
-    annotation so the answer is drawn on the map instead of being a bare number.
-
-    Endpoints are the first and last node of the node layer: a Coord built from a
-    macro argument did not resolve on this build, while a literal Coord(0, 0) returns
-    every node, so the caller does not choose points yet.
-    """
-    layer = _require(args.get("layer"), "layer")
-    node_layer = _require(args.get("node_layer"), "node_layer")
-    map_name = args.get("map")
-    netfile = args.get("netfile")
-    if netfile:
-        netfile, _info = resolve_path(netfile)
-    else:
-        netfile = os.path.join(WORKDIR, "route.net")
-    if not map_name:
-        live = _live_maps()
-        map_name = live[0] if live else None
-    if not map_name:
-        return {"ok": False, "kind": "engine_rejected", "message": "no map window is open", "hint": "call tc_open_map first"}
-    db = ensure_macro_db()
-    try:
-        result = DRIVER.macro("tc_route_draw", db, map_name, layer, node_layer, netfile)
-    except GisdkError as exc:
-        return fail(exc, map=map_name, layer=layer, node_layer=node_layer, ui_database=db)
-    if not (isinstance(result, (list, tuple)) and result and result[0] == 1):
-        return {
-            "ok": False,
-            "kind": "engine_rejected",
-            "map": map_name,
-            "layer": layer,
-            "node_layer": node_layer,
-            "result": result,
-            "hint": "createNetwork needs a link layer with a Length field; the node layer must hold the network's endpoints",
-            "ui_database": db,
-        }
-    return {
-        "ok": True,
-        "map": map_name,
-        "layer": layer,
-        "node_layer": node_layer,
-        "distance": result[1],
-        "links": result[2],
-        "from_node": result[3],
-        "to_node": result[4],
-        "nodes": result[5],
-        "netfile": netfile,
-        "drawn": True,
-        "ui_database": db,
-    }
-
-
-def tool_create_map(args: dict[str, Any]) -> dict[str, Any]:
-    """Create an empty map window from a name and an initial scope.
-
-    This was the last thing that could not be done from outside the program. The shape
-    this build accepts is `CreateMap(name, {{"Scope", scope}})`; `{scope}`, `{"Scope",
-    scope}` and a literal four-element scope all answer "An initial scope must be
-    specified to create a map." The scope itself is `Scope(Coord(x, y), width, height, 0)`
-    with the trailing zero, and the Coord values are integers in the map's own units
-    (1e-7 degrees on lat/long data).
-    """
-    name = _require(args.get("name"), "name")
-    try:
-        x_in, y_in = float(args["x"]), float(args["y"])
-        width, height = float(args["width"]), float(args["height"])
-    except (KeyError, TypeError, ValueError):
-        return {
-            "ok": False,
-            "kind": "wrong_argument_type",
-            "message": "x and y are the scope centre; width and height are reals in the same units",
-        }
-    if width <= 0 or height <= 0:
-        return {"ok": False, "kind": "wrong_argument_type", "message": "width and height must be positive"}
-    # Two spellings reach this tool: whole degrees (what tiles, GeoJSON and every
-    # gazetteer speak) and TransCAD's native 1e-7 degree grid (what Coord and Scope
-    # want). Magnitude decides, so a caller can pass 114.246 or 1142460000 and mean the
-    # same place. Without this the map opened at 114.246 native units - a spot 1e7 times
-    # too small - and every layer added afterwards fell outside it. The scaling happens
-    # before the integer rounding on purpose: rounding first turns 114.246 into 114.
-    unit = "native"
-    if abs(x_in) < 1000 and abs(y_in) < 1000:
-        x, y = int(round(x_in * 1e7)), int(round(y_in * 1e7))
-        width, height = width * 1e7, height * 1e7
-        unit = "degrees->1e-7"
-    else:
-        x, y = int(round(x_in)), int(round(y_in))
-    db = ensure_macro_db()
-    try:
-        result = DRIVER.macro("tc_create_map", db, name, x, y, width, height)
-    except GisdkError as exc:
-        return fail(exc, name=name, scope=[x, y, width, height], ui_database=db)
-    if not (isinstance(result, (list, tuple)) and result and result[0] == 1):
-        return {
-            "ok": False,
-            "kind": "engine_rejected",
-            "name": name,
-            "scope": [x, y, width, height],
-            "unit_interpretation": unit,
-            "result": result,
-            "hint": "the x/y must be inside the coordinate system TransCAD expects for this data (1e-7 degrees on lat/long)",
-            "ui_database": db,
-        }
-    opened = result[1] if len(result) > 1 else name
-    live = _live_maps()
-    return {
-        "ok": True,
-        "name": name,
-        "map": str(opened),
-        "scope": [x, y, width, height],
-        "unit_interpretation": unit,
-        "open_maps": live,
-        "confirmed": any(str(opened) == m for m in live),
-        "coordinate_system": "none",
-        "rendering_note": (
-            "a created window has no coordinate system of its own. Layers that carry "
-            "one (any shipped .dbd) paint after an explicit tc_frame_layer; layers whose "
-            "coordinates have none, such as a .dbd made by ImportShapefile, read 0 "
-            "records and paint nothing here - mount those on an opened .map instead"
-        ),
-        "ui_database": db,
-    }
-
-
 def tool_route_between(args: dict[str, Any]) -> dict[str, Any]:
     """Route between two caller-supplied points, drawing the path.
 
@@ -2295,75 +2166,6 @@ def tool_zoom_scope(args: dict[str, Any]) -> dict[str, Any]:
             payload["dialogs"] = sweep_dialogs()
         return payload
     return {"ok": True, "map": name, "scope": {"x": x, "y": y, "width": width, "height": height}, "units": "map units"}
-
-
-def tool_annotate_line(args: dict[str, Any]) -> dict[str, Any]:
-    """Draw a line on a map window.
-
-    `AddAnnotation` was refused over COM with plain "error (0)" for every argument
-    shape; inside a macro the options array works, and the measured requirement is
-    that `Points` holds `Coord` objects 闁?a `{x, y}` pair answers "must be of type
-    coordinate". Coordinates are in the map's own units, like every other scope or
-    coord call here.
-    """
-    name = _require(args.get("map"), "map")
-    points = args.get("points")
-    # Points are given as consecutive pairs, not as consecutive segments: [x1, y1, x2, y2]
-    # is one segment and [x1, y1, x2, y2, x3, y3] is a two-segment polyline with the
-    # shared vertex written once. AddAnnotation itself only draws one segment per call,
-    # so this tool loops over the pairs.
-    if not (isinstance(points, (list, tuple)) and len(points) >= 4 and len(points) % 2 == 0):
-        return {
-            "ok": False,
-            "kind": "wrong_argument_type",
-            "message": "points must be consecutive coordinate pairs: [x1, y1, x2, y2, ...] with at least two points",
-            "hint": "an even number of integers, two per vertex; [700000, 2900000, 800000, 3000000] is one segment",
-        }
-    try:
-        numbers = [int(v) for v in points]
-    except (TypeError, ValueError):
-        return {"ok": False, "kind": "wrong_argument_type", "message": "points must be integers"}
-    colour = args.get("color") or [255, 0, 0]
-    try:
-        red, green, blue = (int(c) for c in colour)
-    except (TypeError, ValueError):
-        return {"ok": False, "kind": "wrong_argument_type", "message": "color must be [r, g, b] integers"}
-    for channel in (red, green, blue):
-        if not 0 <= channel <= 255:
-            return {"ok": False, "kind": "wrong_argument_type", "message": "color channels are 0..255"}
-    # ColorRGB takes 16-bit channels: (65535, 1, 1) draws a real red while (0, 0, 255)
-    # comes out black because 255/65535 is 0.4% of the channel range.
-    red16, green16, blue16 = (c * 257 for c in (red, green, blue))
-    width = float(args.get("width", 4.0))
-    db = ensure_macro_db()
-    segments: list[dict[str, Any]] = []
-    vertices = [(numbers[i], numbers[i + 1]) for i in range(0, len(numbers), 2)]
-    for (x1, y1), (x2, y2) in zip(vertices, vertices[1:]):
-        try:
-            result = DRIVER.macro("tc_annotate_line", db, name, x1, y1, x2, y2, red16, green16, blue16, width)
-        except GisdkError as exc:
-            payload = fail(exc, ui_database=db, dialogs=sweep_dialogs(), segments=segments)
-            payload["segment"] = [x1, y1, x2, y2]
-            return payload
-        segments.append({"line": [x1, y1, x2, y2], "ok": bool(result and result[0] == 1), "result": result})
-    drawn = [s for s in segments if s["ok"]]
-    payload = {
-        "ok": len(drawn) == len(segments),
-        "map": name,
-        "segments": segments,
-        "segments_drawn": len(drawn),
-        "line": segments[0]["line"],
-        "colour": [red, green, blue],
-        "width": width,
-        "ui_database": db,
-    }
-    if not drawn:
-        payload["kind"] = "engine_rejected"
-        payload["hint"] = "coordinates must be inside the map's projection; use tc_zoom_scope with the same units to bring the area into view"
-    elif len(drawn) != len(segments):
-        payload["kind"] = "engine_rejected"
-        payload["hint"] = "some segments were refused; segments[] says which"
-    return payload
 
 
 def tool_redraw(args: dict[str, Any]) -> dict[str, Any]:
@@ -2665,43 +2467,6 @@ def tool_screenshot(args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def tool_gui_show(args: dict[str, Any]) -> dict[str, Any]:
-    """Make the TransCAD frame window visible without taking the foreground.
-
-    The automation server keeps the real tcFrame window hidden. Showing it is
-    what turns "no window here" into a GUI a person can work in, and it is done
-    with SetWindowPos/SWP_NOACTIVATE so the harness chat window keeps focus.
-    """
-    window, windows = _pick_window(args, include_hidden=True)
-    if window is None:
-        return _no_window_payload(windows)
-    user32 = ctypes.windll.user32
-    user32.SetWindowPos.argtypes = [
-        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_ulong,
-    ]
-    user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
-    user32.IsIconic.argtypes = [ctypes.c_void_p]
-    try:
-        user32.ShowWindow(window["hwnd"], SW_SHOW)
-        user32.SetWindowPos(window["hwnd"], 0, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW | SWP_NOACTIVATE)
-    except Exception as exc:
-        return {"ok": False, "kind": "window_error", "message": str(exc), "windows": windows}
-    time.sleep(0.3)
-    visible = bool(user32.IsWindowVisible(window["hwnd"]))
-    iconic = bool(user32.IsIconic(window["hwnd"]))
-    foreground = int(user32.GetForegroundWindow() or 0)
-    return {
-        "ok": visible,
-        "hwnd": window["hwnd"],
-        "title": window["title"],
-        "visible": visible,
-        "minimized": iconic,
-        "foreground_unchanged": foreground != window["hwnd"],
-        "windows": windows,
-        "note": "the window is on screen now; keep clicking in it by hand, or capture it with tc_gui_capture",
-    }
-
-
 def _print_window_png(hwnd: int, path: str) -> dict[str, Any]:
     """PrintWindow capture: works while the window is covered or not focused."""
     user32 = ctypes.windll.user32
@@ -2790,34 +2555,6 @@ def _print_window_png(hwnd: int, path: str) -> dict[str, Any]:
     return {**info, "ok": True, "pixels": [width, height]}
 
 
-def tool_gui_capture(args: dict[str, Any]) -> dict[str, Any]:
-    """Capture the TransCAD window with PrintWindow (no focus, no z-order dependency)."""
-    window, windows = _pick_window(args, include_hidden=True)
-    if window is None:
-        return _no_window_payload(windows)
-    path, path_info = resolve_path(_require(args.get("path"), "path"), kind="out")
-    capture = _print_window_png(window["hwnd"], path)
-    if not capture.get("ok"):
-        return {
-            "ok": False,
-            "kind": capture.get("kind", "capture_failed"),
-            "message": capture.get("message"),
-            "window": {"hwnd": window["hwnd"], "title": window["title"], "visible": window.get("visible")},
-            "path": path,
-            "path_info": path_info,
-        }
-    stats = image_stats(path)
-    stats.pop("path", None)
-    return {
-        "ok": stats.get("ok", False),
-        "window": {"hwnd": window["hwnd"], "title": window["title"], "visible": window.get("visible")},
-        "path": path,
-        "path_info": path_info,
-        "print_window": capture.get("print_window"),
-        **stats,
-    }
-
-
 QUERY_DIALECTS = (
     "ID > 10",
     "ID>10",
@@ -2828,70 +2565,6 @@ QUERY_DIALECTS = (
     "State = 'RI'",
     "[State] = 'RI'",
 )
-
-
-def tool_query(args: dict[str, Any]) -> dict[str, Any]:
-    """SelectByQuery is type-accepted and semantically rejected on this build.
-
-    Nine query bodies were tried by hand and every one answered 'SelectByQuery
-    returned an error. (0)'. The tool still calls the engine, but it reports the
-    classification and the measured record instead of pretending the query ran.
-    """
-    layer = _require(args.get("layer"), "layer")
-    query = _require(args.get("query"), "query")
-    try:
-        DRIVER.call("SelectByQuery", layer, query, None)
-    except GisdkError as exc:
-        return fail(
-            exc,
-            layer=layer,
-            query=query,
-            measured={
-                "bodies_tried": list(QUERY_DIALECTS),
-                "outcome": "SelectByQuery answered 'returned an error. (0)' for every body",
-            },
-            hint=(
-                "Query selection is not usable on this build, so record handles cannot be "
-                "obtained. Read field metadata with tc_layer_info and do record-level work "
-                "in the TransCAD desktop instead."
-            ),
-        )
-    ok, count = DRIVER.try_call("GetRecordCount", layer, None)
-    return {"ok": True, "layer": layer, "query": query, "record_count": _jsonable(count) if ok else None}
-
-
-def tool_records(args: dict[str, Any]) -> dict[str, Any]:
-    """Read layer records, reporting honestly when the row handles are unreachable."""
-    layer = _require(args.get("layer"), "layer")
-    limit = int(args.get("limit") or 10)
-    ok, fields = DRIVER.try_call("GetFields", layer, None)
-    count_ok, count = DRIVER.try_call("GetRecordCount", layer, None)
-    rows: list[Any] = []
-    failures: list[str] = []
-    for rid in range(1, limit + 1):
-        good, values = DRIVER.try_call("GetRecordValues", layer, str(rid), None)
-        if good:
-            rows.append({"record": rid, "values": _jsonable(values)})
-        elif values.message not in failures:
-            failures.append(values.message)
-    out: dict[str, Any] = {
-        "ok": bool(rows) or not failures,
-        "layer": layer,
-        "fields": _jsonable(fields) if ok else None,
-        "record_count": _jsonable(count) if count_ok else None,
-        "rows": rows,
-        "rows_returned": len(rows),
-    }
-    if not rows and failures:
-        out["ok"] = False
-        out["kind"] = classify(failures[0])
-        out["message"] = failures[0]
-        out["rows_readable"] = False
-        out["hint"] = (
-            "Row handles come from a selection; SelectByQuery is rejected by this build, "
-            "so record bodies are unreachable. Field names and counts still work."
-        )
-    return out
 
 
 # ---------------------------------------------------------------------------
@@ -3061,25 +2734,6 @@ def tool_area_draw(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def tool_area_drop(args: dict[str, Any]) -> dict[str, Any]:
-    """Remove an annotation by the handle `tc_area_draw` (or tc_annotate_line) returned."""
-    mapname = _require(args.get("map"), "map")
-    if args.get("handle") is None:
-        raise GisdkError("tc_area_drop", "a handle is required (the integer tc_area_draw returns)",
-                         kind_override="missing_required_argument")
-    handle = args.get("handle")
-    db = ensure_macro_db()
-    try:
-        result = DRIVER.macro("tc_area_drop", db, mapname, handle)
-    except GisdkError as exc:
-        return fail(exc, map=mapname, handle=handle, ui_database=db)
-    if not (isinstance(result, (list, tuple)) and result and result[0] == 1):
-        return {"ok": False, "kind": "engine_rejected", "map": mapname,
-                "handle": handle, "result": result, "ui_database": db}
-    return {"ok": True, "map": mapname, "handle": handle, "dropped": True,
-            "ui_database": db}
-
-
 def tool_rename_layer(args: dict[str, Any]) -> dict[str, Any]:
     """Rename a layer inside an open map.
 
@@ -3151,18 +2805,12 @@ PLAN_TOOLS: dict[str, Callable[[dict[str, Any]], dict[str, Any]]] = {
     "analysis": tool_analysis,
     "geo_pixels": tool_geo_pixels,
     "zoom": tool_zoom,
-    "route": tool_route,
-    "create_map": tool_create_map,
     "route_between": tool_route_between,
     "redraw": tool_redraw,
     "save_map": tool_save_map,
     "export_image": tool_export_image,
     "activate": tool_activate,
     "screenshot": tool_screenshot,
-    "gui_show": tool_gui_show,
-    "gui_capture": tool_gui_capture,
-    "query": tool_query,
-    "records": tool_records,
 }
 
 
@@ -3906,7 +3554,6 @@ PLAN_TOOLS.update({
     "dialogs": tool_dialogs,
     "frame_layer": tool_frame_layer,
     "zoom_scope": tool_zoom_scope,
-    "annotate_line": tool_annotate_line,
     "matrix_cell": tool_matrix_cell,
     "matrix_create": tool_matrix_create,
     "matrix_set": tool_matrix_set,
@@ -3917,7 +3564,6 @@ PLAN_TOOLS.update({
     "image_text": tool_image_text,
     "functions": tool_functions,
     "area_draw": tool_area_draw,
-    "area_drop": tool_area_drop,
     "rename_layer": tool_rename_layer,
 })
 
@@ -4498,39 +4144,6 @@ TOOLS: list[dict[str, Any]] = [
         "handler": tool_zoom,
     },
     {
-        "name": "tc_route",
-        "description": "Build a network from a link layer, run a shortest path between two nodes and draw the path on the map. One call does createNetwork -> LocateNearestRecords/rh2id -> ShortestPath -> PathCoords -> a polyline annotation. Returns the distance in map units and the number of links on the path. Endpoints are the first and last node of the node layer (this build would not accept a Coord built from a macro argument).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "layer": S("link layer carrying the network, e.g. Highway"),
-                "node_layer": S("point layer holding the network's nodes, e.g. CDF Node Layer"),
-                "map": S("map name; defaults to the first open map window"),
-                "netfile": S("path for the .net file the network is written to; defaults to <workdir>/route.net"),
-            },
-            "required": ["layer", "node_layer"],
-            "additionalProperties": False,
-        },
-        "handler": tool_route,
-    },
-    {
-        "name": "tc_create_map",
-        "description": "Create an empty map window: CreateMap(name, {{\"Scope\", Scope(Coord(x, y), width, height, 0)}}). This is how a drawing is started without an existing .map; add layers afterwards with tc_add_layer. x and y are integers in the map's own units (1e-7 degrees on lat/long data, so Boston is about -71060000 / 42360000); width and height are the same units.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": S("name of the new map"),
-                "x": N("centre x in map units (integer)"),
-                "y": N("centre y in map units (integer)"),
-                "width": N("scope width in map units"),
-                "height": N("scope height in map units"),
-            },
-            "required": ["name", "x", "y", "width", "height"],
-            "additionalProperties": False,
-        },
-        "handler": tool_create_map,
-    },
-    {
         "name": "tc_route_between",
         "description": "Route between two caller-supplied points and draw the path. Each point is snapped to the nearest node within a 5 mile radius (converted to map units through GetUnitSize), then createNetwork -> ShortestPath -> PathCoords -> a polyline annotation. Use this when the trip matters; tc_route is the same call with the endpoints fixed to the node layer's first and last node.",
         "inputSchema": {
@@ -4577,22 +4190,6 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "handler": tool_zoom_scope,
-    },
-    {
-        "name": "tc_annotate_line",
-        "description": "Draw a line on a map window (AddAnnotation 'Polyline' through a macro). Points are Coord objects in the map's own units; the annotation lands in the map image, so export the window to see it.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "map": S("map name"),
-                "points": {"type": "array", "items": {"type": "integer"}, "description": "[x1, y1, x2, y2] for one segment, or a flat multiple of 4 for a polyline (four numbers per segment, drawn in order)"},
-                "color": {"type": "array", "items": {"type": "integer"}, "description": "[r, g, b], default [255, 0, 0]"},
-                "width": N("line width in points, default 4"),
-            },
-            "required": ["map", "points"],
-            "additionalProperties": False,
-        },
-        "handler": tool_annotate_line,
     },
     {
         "name": "tc_matrix_create",
@@ -4750,28 +4347,6 @@ TOOLS: list[dict[str, Any]] = [
         "handler": tool_image_text,
     },
     {
-        "name": "tc_query",
-        "description": "Select records on a layer with a query string. Measured: SelectByQuery accepts the string and then answers 'returned an error. (0)' for every body tried, so this reports the failure with the measured evidence instead of pretending a selection exists.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"layer": S("layer name"), "query": S("query expression")},
-            "required": ["layer", "query"],
-            "additionalProperties": False,
-        },
-        "handler": tool_query,
-    },
-    {
-        "name": "tc_records",
-        "description": "Read layer records. Fields and record_count always work; rows need row handles, which come from a selection, and selections are rejected by this build - that case is reported as unreadable rather than as an empty layer.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"layer": S("layer name"), "limit": {"type": "integer", "description": "default 10"}},
-            "required": ["layer"],
-            "additionalProperties": False,
-        },
-        "handler": tool_records,
-    },
-    {
         "name": "tc_verify_image",
         "description": "Check an image against expectations: min_colors, min_size, non_blank_ratio, min_bytes, changed versus a previous image.",
         "inputSchema": {
@@ -4809,34 +4384,6 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "handler": tool_screenshot,
-    },
-    {
-        "name": "tc_gui_show",
-        "description": "Make the TransCAD frame window visible (it starts hidden when the automation server owns the process) without stealing the foreground, so a person can drive the dialogs the GISDK surface cannot reach.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "hwnd": {"type": "integer", "description": "optional window handle from a previous listing"},
-                "title": S("optional window title substring"),
-            },
-            "additionalProperties": False,
-        },
-        "handler": tool_gui_show,
-    },
-    {
-        "name": "tc_gui_capture",
-        "description": "Capture the TransCAD window with PrintWindow, which works while the window is covered, unfocused or hidden, and return pixel statistics as proof of what the GUI shows.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "path": S("output PNG path; relative paths resolve against tc_status.workdir"),
-                "hwnd": {"type": "integer", "description": "optional window handle from a previous listing"},
-                "title": S("optional window title substring"),
-            },
-            "required": ["path"],
-            "additionalProperties": False,
-        },
-        "handler": tool_gui_capture,
     },
     {
         "name": "tc_plan_run",
@@ -4889,20 +4436,6 @@ TOOLS: list[dict[str, Any]] = [
             "additionalProperties": False,
         },
         "handler": tool_area_draw,
-    },
-    {
-        "name": "tc_area_drop",
-        "description": "Remove an annotation by handle. AddAnnotation returns an Integer handle; passing it here erases that annotation from the map.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "map": S("map name"),
-                "handle": {"type": ["integer", "string"], "description": "handle returned by tc_area_draw"},
-            },
-            "required": ["map", "handle"],
-            "additionalProperties": False,
-        },
-        "handler": tool_area_drop,
     },
     {
         "name": "tc_rename_layer",

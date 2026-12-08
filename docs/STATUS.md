@@ -1,6 +1,6 @@
 # Status — dsh-transcad
 
-Updated 2026-12-09 · version 0.26.0 · 61 tools · 59 plan steps
+Updated 2026-12-09 · version 0.27.0 · 53 tools · 18 plan steps
 Engine measured on: TransCAD 6.0 (build 6030), Windows, `C:\Program Files (x86)\TransCAD 6.0\tcw.exe`
 
 This page is the one-screen answer to "what can this plugin actually do". Every claim
@@ -33,7 +33,29 @@ Both are recorded in the script comments so the next person does not re-diagnose
 | P1-5 no reuse / no recycle | `reuse`, `tc_close_all_maps` | `reused: true/false` |
 | P2-1 verified over-claimed | per-input-type notes | `GetMapLayers` entry |
 | P2-2 plan expressiveness | 55 step tools | `PLAN_TOOLS` |
-| P2-3 no GUI support | `tc_activate` / `tc_screenshot` / `tc_gui_capture` | `foreground`, PNG stats |
+| P2-3 no GUI support | `tc_activate` / `tc_screenshot` | `foreground`, PNG stats |
+
+## Tool surface pruned to 53 (0.27.0)
+
+Eight tools were removed for a reason each one had already proved by failing. Nothing that
+still carries a verified capability was touched.
+
+| Removed | Why it went | What to use instead |
+| --- | --- | --- |
+| `tc_query` | `SelectByQuery` answers `returned an error. (0)` for all nine dialects tried; the tool only ever reported that failure | `tc_layer_records`, `tc_export_table` |
+| `tc_records` | duplicate of `tc_layer_records`, and row bodies need a selection this build cannot make | `tc_layer_records` |
+| `tc_annotate_line` | returns `[1, "drawn"]` with a byte-identical export; on lat/long maps `Coord` is integer-only, so 1e-5 degrees cannot be expressed | `tc_draw_features` for geometry, `tc_style_overlay` for a styled figure |
+| `tc_area_drop` | only undoes `tc_annotate_line`'s annotation handle | nothing to undo once annotation is gone |
+| `tc_create_map` | a created window carries no coordinate system, so imported layers read 0 records and paint nothing | `tc_open_map` an existing `.map` |
+| `tc_gui_show` | `tc_activate` already foregrounds the frame | `tc_activate` |
+| `tc_gui_capture` | PrintWindow duplicate of `tc_screenshot` | `tc_screenshot` |
+| `tc_route` | fixed to the node layer's first and last node | `tc_route_between` takes chosen points |
+
+Kept deliberately: `tc_area_draw` (it is the only way to read a polygon's rings),
+`tc_route_between` (the general form), `tc_activate` / `tc_screenshot` / `tc_dialogs` (the
+minimum needed to see what the GUI shows when automation is refused), and the whole
+`tc_call` / `tc_signature` / `tc_functions` / `tc_macro*` escape hatch, because that is how
+an unmeasured function gets measured.
 
 ## Latest round — real network geometry, five findings closed (0.26.0)
 
@@ -97,17 +119,17 @@ Groups are the way a task arrives in practice, not the order of implementation.
 | Open / inspect a drawing | `tc_open_map` `tc_list_layers` `tc_layer_info` `tc_status` | `.map` only; live window list; 27-record county layer reads in one call |
 | Compose a new drawing | `tc_add_layer` `tc_rename_layer` `tc_save_map` | clone a `.map`, add `.dbd` layers, save under a new name |
 | Frame the view | `tc_zoom` `tc_zoom_scope` `tc_frame_layer` | `ZoomMap(map, factor)` 0.45–400; scope framing by `GetLayerScope` |
-| Draw graphics on the map | `tc_annotate_line` `tc_area_draw` `tc_area_drop` `tc_style_overlay` | post-call image diff proves pixels changed; handles returned for removal; `tc_style_overlay` paints class / volume / V-C figures with a legend from the network's own attributes |
+| Draw graphics on the map | `tc_area_draw` `tc_style_overlay` | `tc_area_draw` reads a polygon's rings and its vertex count; `tc_style_overlay` paints class / volume / V-C figures with a legend from the network's own attributes (annotation lines never reached the pixels, so that tool was dropped) |
 | Import geometry | `tc_import_shapefile` `tc_draw_features` `tc_draw_network` | `.shp` → `.dbd` family; **attributes are dropped**, schema is `ID/Length/Dir` |
-| Read data | `tc_layer_records` `tc_records` `tc_layer_info` | fields + counts always; row bodies blocked (see below) |
+| Read data | `tc_layer_records` `tc_layer_info` `tc_export_table` | fields + counts always; row bodies blocked, so attributes leave through CSV |
 | Export data | `tc_export_table` | layer → CSV (37 columns) and matrix → CSV, cross-checked against `tc_matrix_cell` |
-| Run analysis | `tc_route` `tc_route_between` `tc_analysis` | shortest path + all-or-nothing assignment, `link_trips_assigned`, max V/C |
+| Run analysis | `tc_route_between` `tc_analysis` | shortest path between chosen points + all-or-nothing assignment, `link_trips_assigned`, max V/C |
 | Build zones | `tc_make_taz` | grid or polygon TAZ + centroids + connectors; `from_roads` cuts one zone per block enclosed by the real network (boundaries are the links, centroid inside its block); `geo` from `tc_fetch_tiles` inherits the imagery bounds; every ring is wound clockwise so a 4×4 grid arrives as 16 records (not 12) |
 | Matrices | `tc_matrix_create` `tc_matrix_cell` `tc_matrix_set` `tc_matrix_values` | create by copying a template and filling n×n in one macro call (36 cells, readback identical); cells are addressed by String ids |
 | Layer visibility | `tc_set_layer_visibility` | show/hide one layer and redraw; hiding Highway moves the export from 213 317 B / 3 145 colours to 92 737 B / 1 323 |
 | Turn imagery into vectors | `tc_fetch_tiles` `tc_calibrate_image` `tc_geo_pixels` `tc_raster_to_lines` | georeferenced mosaic, bore-sight calibration, centre-line tracing |
 | Finish a sheet | `tc_image_text` `tc_export_image` | title/subtitle/footer composited in pixels; BITMAP/PNG/JPEG/GIF/TIFF |
-| Watch the GUI | `tc_activate` `tc_screenshot` `tc_gui_capture` `tc_gui_show` `tc_dialogs` | foreground bool, PrintWindow capture, watchdog log |
+| Watch the GUI | `tc_activate` `tc_screenshot` `tc_dialogs` | foreground bool, window capture with pixel stats, watchdog log of dismissed modals |
 | Escape hatch | `tc_call` `tc_signature` `tc_functions` `tc_macro` `tc_macro_build` `tc_run_macro` | any GISDK function by name, with arity and classified errors |
 
 ## Blocked in this build — with the sentence that proves it
