@@ -27,3 +27,6 @@ out/
 .idea/
 Thumbs.db
 desktop.ini
+
+# GISDK compile log (rewritten on every tc_macro_build)
+*.err
