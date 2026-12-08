@@ -38,7 +38,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.24.0"
+VERSION = "0.24.1"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -1654,6 +1654,10 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
                 "message": "give zones (GeoJSON polygons), geo (mosaic JSON) or bbox 'west,south,east,north'"}
     out, out_info = resolve_path(str(args.get("out") or "taz/taz.shp"), kind="out")
     argv += ["--out", out, "--rows", str(int(args.get("rows", 4))), "--cols", str(int(args.get("cols", 4)))]
+    if args.get("gap") is not None:
+        # Measured on build 6030: ImportShapefile dissolves grid cells that share an edge,
+        # so a gapless 4x4 grid arrives in TransCAD as 12 records with renumbered IDs.
+        argv += ["--gap", str(float(args["gap"]))]
     if args.get("roads"):
         roads, _ = resolve_path(str(args["roads"]), kind="in")
         if not os.path.exists(roads):
@@ -4090,6 +4094,9 @@ TOOLS: list[dict[str, Any]] = [
                 "rows": N("grid rows; default 4"),
                 "cols": N("grid columns; default 4"),
                 "roads": S("road network JSON for centroid connectors and the road layer"),
+                "gap": N("inset each grid cell by this fraction of the cell size (0.006 works); "
+                         "TransCAD's ImportShapefile dissolves adjacent polygons that share an edge, "
+                         "so a gapless 4x4 grid arrives as 12 records with renumbered IDs"),
                 "out": S("output .shp stem; default taz/taz.shp"),
             },
             "additionalProperties": False,

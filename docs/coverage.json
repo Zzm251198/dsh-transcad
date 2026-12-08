@@ -367,7 +367,7 @@
    "exists": true,
    "arity": "3",
    "status": "ready",
-   "via": "tc_import_shapefile"
+   "via": "tc_import_shapefile; keep only ID/Length/Dir, and area rings must be wound clockwise - a counter-clockwise outer ring logs 'Detected inside-out topology' and shared edges get dissolved (4x4 grid arrived as 12 of 16 records)"
   },
   {
    "name": "LocateNearestRecord",

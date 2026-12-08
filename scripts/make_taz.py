@@ -197,14 +197,22 @@ def ring_area_km2(ring):
     return abs(area) / 2.0
 
 
-def grid_zones(west, south, east, north, rows, cols):
+def grid_zones(west, south, east, north, rows, cols, gap=0.0):
+    """Rectangular grid of zones.
+
+    ``gap`` insets every cell by that fraction of the cell size, so neighbouring cells do
+    not share an edge. It is a drafting choice, not a workaround: the 12-of-16 records that
+    used to arrive came from ring winding (see ``clockwise``), not from shared edges, and a
+    counter-clockwise gapless grid merely hid that behind the engine's overlap merge.
+    """
     dx = (east - west) / cols
     dy = (north - south) / rows
+    gx, gy = dx * max(0.0, min(0.4, gap)) / 2.0, dy * max(0.0, min(0.4, gap)) / 2.0
     zones = []
     for r in range(rows):
         for c in range(cols):
-            x0, x1 = west + c * dx, west + (c + 1) * dx
-            y0, y1 = south + r * dy, south + (r + 1) * dy
+            x0, x1 = west + c * dx + gx, west + (c + 1) * dx - gx
+            y0, y1 = south + r * dy + gy, south + (r + 1) * dy - gy
             ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
             zone = {
                 "id": r * cols + c + 1,
@@ -224,6 +232,20 @@ def line_length_km(pts):
     for i in range(1, len(pts)):
         total += haversine_km(pts[i - 1], pts[i])
     return round(total, 4)
+
+
+def clockwise(ring):
+    """Return ``ring`` wound clockwise, as ESRI requires for an outer ring.
+
+    Measured on TransCAD 6.0 build 6030: a counter-clockwise outer ring makes
+    ImportShapefile log "Detected inside-out topology for area(s) ..." and then treat the
+    ring as a hole. With the cells sharing edges the overlap merges rescue 12 of 16
+    records; with a gap the whole layer imports as 0 records and a 0-byte .pts table.
+    """
+    area = 0.0
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        area += x1 * y2 - x2 * y1
+    return list(reversed(ring)) if area > 0 else list(ring)
 
 
 def box_of(ring):
@@ -293,11 +315,15 @@ def run(args):
         raise SystemExit("bbox must be west,south,east,north with west<east and south<north")
 
     if not digitised:
-        zones = grid_zones(west, south, east, north, args.rows, args.cols)
+        zones = grid_zones(west, south, east, north, args.rows, args.cols,
+                           gap=float(getattr(args, "gap", 0.0) or 0.0))
     stem = os.path.splitext(args.out)[0]
 
     # zones: polygon, one ring per zone
-    shapes = [{"parts": [z["ring"]], "box": box_of(z["ring"])} for z in zones]
+    shapes = []
+    for z in zones:
+        ring = clockwise(z["ring"])
+        shapes.append({"parts": [ring], "box": box_of(ring)})
     fields = [("ZONE", "N", 6, 0), ("ROW", "N", 3, 0), ("COL", "N", 3, 0),
               ("AREA_KM2", "N", 10, 4), ("CX", "N", 12, 6), ("CY", "N", 12, 6)]
     records = [{"ZONE": z["id"], "ROW": z["row"], "COL": z["col"], "AREA_KM2": z["area_km2"],
@@ -351,6 +377,7 @@ def run(args):
         "bbox": {"west": west, "south": south, "east": east, "north": north},
         "rows": args.rows,
         "cols": args.cols,
+        "gap": float(getattr(args, "gap", 0.0) or 0.0),
         "zones": len(zones),
         "centroids": len(zones),
         "connectors": len(connector_rows),
@@ -375,6 +402,9 @@ def main(argv=None):
     ap.add_argument("--rows", type=int, default=4)
     ap.add_argument("--cols", type=int, default=4)
     ap.add_argument("--roads", help="road network JSON (links/via or polylines)")
+    ap.add_argument("--gap", type=float, default=0.0,
+                    help="inset each grid cell by this fraction of the cell size (0.006 works); "
+                         "TransCAD's ImportShapefile dissolves adjacent polygons that share an edge")
     ap.add_argument("--out", required=True)
     args = ap.parse_args(argv)
     if not args.bbox and not args.geo and not args.zones:

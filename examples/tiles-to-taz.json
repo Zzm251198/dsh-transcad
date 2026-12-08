@@ -1,0 +1,70 @@
+{
+  "name": "tiles-to-taz",
+  "note": "The imagery -> zones chain, measured 2026-12-08: a mosaic from tc_fetch_tiles is traced into polylines, the same mosaic bounds become the zone grid, and the three layers are mounted on an open map. Judge it by two numbers: the taz bbox must equal the mosaic bounds, and connectors must equal zones (connectors only exist when the traced network was consumed).",
+  "steps": [
+    {
+      "id": "open",
+      "tool": "open_map",
+      "args": { "path": "C:\\\\Users\\\\ZZ\\\\Desktop\\\\插件\\\\_sandbox\\\\transcad-data\\\\NESOUTH.MAP", "reuse": true },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "tiles",
+      "tool": "fetch_tiles",
+      "args": {
+        "lon": 114.246,
+        "lat": 22.72,
+        "zoom": 15,
+        "grid": 2,
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\mosaic.png"
+      },
+      "expect": { "ok": true, "file_exists": true }
+    },
+    {
+      "id": "lines",
+      "tool": "raster_to_lines",
+      "args": {
+        "image": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\mosaic.png",
+        "geo": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\mosaic.json",
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\lines.json",
+        "mask": "dark"
+      },
+      "expect": { "ok": true, "min_polylines": 1 },
+      "note": "mask=roads only finds 9 lines on satellite imagery; dark finds 367."
+    },
+    {
+      "id": "zones",
+      "tool": "make_taz",
+      "args": {
+        "geo": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\mosaic.json",
+        "roads": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\lines.json",
+        "rows": 4,
+        "cols": 4,
+        "gap": 0,
+        "out": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\demo.shp"
+      },
+      "expect": { "ok": true, "zones": 16, "connectors": 16, "bbox_equals_mosaic": true }
+    },
+    {
+      "id": "import",
+      "tool": "import_shapefile",
+      "args": {
+        "shp": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\demo_zones.shp",
+        "dbd": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\demo_zones.dbd"
+      },
+      "expect": { "ok": true }
+    },
+    {
+      "id": "layer",
+      "tool": "add_layer",
+      "args": {
+        "map": "New England Counties",
+        "layer": "TAZ Zones",
+        "file": "C:\\\\Users\\\\ZZ\\\\TransCAD\\\\r10\\\\demo_zones.dbd",
+        "layer_in_file": "Area"
+      },
+      "expect": { "ok": true, "record_count": 16, "rendering": "ok" },
+      "note": "16, not 12: rings are written clockwise. A counter-clockwise grid logs 'Detected inside-out topology' and the shared edges get dissolved."
+    }
+  ]
+}

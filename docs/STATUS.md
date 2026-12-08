@@ -1,6 +1,6 @@
 # Status — dsh-transcad
 
-Updated 2026-12-07 · version 0.23.0 · 58 tools · 55 plan steps
+Updated 2026-12-08 · version 0.24.1 · 58 tools · 55 plan steps
 Engine measured on: TransCAD 6.0 (build 6030), Windows, `C:\Program Files (x86)\TransCAD 6.0\tcw.exe`
 
 This page is the one-screen answer to "what can this plugin actually do". Every claim
@@ -35,6 +35,25 @@ Both are recorded in the script comments so the next person does not re-diagnose
 | P2-2 plan expressiveness | 55 step tools | `PLAN_TOOLS` |
 | P2-3 no GUI support | `tc_activate` / `tc_screenshot` / `tc_gui_capture` | `foreground`, PNG stats |
 
+## Latest round — imagery → zones → map (0.24.1)
+
+The last open todo was "the mosaic is never consumed by the zones". It is a measured chain
+now, and running it surfaced a second defect behind it.
+
+| Step | Call | Evidence |
+| --- | --- | --- |
+| imagery in | `tc_fetch_tiles` | 512×512 mosaic, 36 006 colours, `mosaic.json` carrying the bounds |
+| trace roads | `tc_raster_to_lines(mask="dark")` | 367 polylines (`mask="roads"` only 9 — that mask is for light basemaps) |
+| cut zones | `tc_make_taz(geo=…, roads=…)` | 16 zones, 16 centroids, **16 connectors**; `bbox` identical to the mosaic bounds |
+| into the engine | `tc_import_shapefile` → `tc_add_layer` ×3 | all three `rendering: ok`; 3 182 px changed in the exported image |
+
+That run exposed the zone layer arriving with **12 of 16 records**. The cause was ring
+winding, not geometry: the generator wrote counter-clockwise outer rings (GeoJSON's
+convention), the engine logged `Detected inside-out topology`, then dissolved the shared
+edges. `make_taz.py::clockwise()` and `json_to_shp.py::orient_rings()` now write
+ESRI-correct rings, so a 4×4 grid imports as 16 records with and without `gap`, and three
+standard CCW GeoJSON polygons import as 3. Details: [方法与陷阱.md](方法与陷阱.md) §12.4–12.6.
+
 ## What you can drive today
 
 Groups are the way a task arrives in practice, not the order of implementation.
@@ -49,7 +68,7 @@ Groups are the way a task arrives in practice, not the order of implementation.
 | Read data | `tc_layer_records` `tc_records` `tc_layer_info` | fields + counts always; row bodies blocked (see below) |
 | Export data | `tc_export_table` | layer → CSV (37 columns) and matrix → CSV, cross-checked against `tc_matrix_cell` |
 | Run analysis | `tc_route` `tc_route_between` `tc_analysis` | shortest path + all-or-nothing assignment, `link_trips_assigned`, max V/C |
-| Build zones | `tc_make_taz` | grid or polygon TAZ + centroids + connectors |
+| Build zones | `tc_make_taz` | grid or polygon TAZ + centroids + connectors; `geo` from `tc_fetch_tiles` makes the grid inherit the imagery bounds, and every ring is wound clockwise so a 4×4 grid arrives as 16 records (not 12) |
 | Turn imagery into vectors | `tc_fetch_tiles` `tc_calibrate_image` `tc_geo_pixels` `tc_raster_to_lines` | georeferenced mosaic, bore-sight calibration, centre-line tracing |
 | Finish a sheet | `tc_image_text` `tc_export_image` | title/subtitle/footer composited in pixels; BITMAP/PNG/JPEG/GIF/TIFF |
 | Watch the GUI | `tc_activate` `tc_screenshot` `tc_gui_capture` `tc_gui_show` `tc_dialogs` | foreground bool, PrintWindow capture, watchdog log |

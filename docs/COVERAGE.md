@@ -52,7 +52,7 @@ matrix only saw compile is listed as `untested` - compiling is not running.
 | `GetTableNames` | ? | tc_call (returns (null,) for a .dbd path) |
 | `GetView` | ? | tc_call -> the current view name, e.g. County |
 | `GetViewNames` | ? | tc_call |
-| `ImportShapefile` | 3 | tc_import_shapefile |
+| `ImportShapefile` | 3 | tc_import_shapefile（属性只留 ID/Length/Dir；面外环必须顺时针，逆时针会报 inside-out 并溶解共边） |
 | `LocateNearestRecords` | 3 | tc_layer_records, tc_route |
 | `OpenMap` | 2 | tc_open_map (.map only) |
 | `OpenMatrix` | ? | tc_matrix_cell, tc_matrix_values, tc_matrix_set |

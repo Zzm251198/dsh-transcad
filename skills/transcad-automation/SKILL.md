@@ -95,6 +95,8 @@ tc_geo_pixels(geo=瓦片.json, points=[{px:[x,y]}])                        # 像
 tc_make_taz(geo=瓦片.json, roads=draw/roads.json, rows=4, cols=4, out=draw/taz.shp)
 #   小区边界如果是用户给的（规划图/自己画的 GeoJSON），改传 zones=zones.geojson，行列参数就失效：
 #   每个面一片小区，质心取包围盒中心，面积按局部米制投影 + 鞋带公式算（实测 4 个 0.772 km² 象限）
+#   分区面一律按 ESRI 方向写出（外环顺时针、洞逆时针），导入后记录数应与 zones 相等：
+#   实测 4×4 网格 = 16 条、导入日志无 inside-out。想让面之间留缝再传 gap=0.006（占格边长比例）。
 tc_draw_features(source=用户.geojson, map="$map", layer_prefix="Study ")
 tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.png, out=draw/a.json)
 ```
@@ -111,6 +113,7 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 
 - 瓦片用 `scripts\fetch_tiles.py`（高德 `style=6` 卫星、`style=8` 路网），它写出的 `.json` 里带 bounds 与 `pixel_size`，**这就是配准**：不需要 GCP，像素线性映射到经纬度。实测 z16 每像素 `2.1458e-05°`（东西）。
 - `tc_raster_to_lines` 的 `close` 决定「一条路的两条描边是否并成一条」：城市图用 2，细线图用 1。参数不改就出 800+ 条碎片，看着像画完了其实没连上。
+- `tc_raster_to_lines` 的 `mask` 要跟底图配对：`roads` 抓浅色路网底图，卫星影像用 `dark`。同一张卫星瓦片实测 `roads` 只出 9 条、`dark` 出 367 条——配错会误判「提不出线」。
 - `tc_analysis` 默认 `snap_m=15` 把折线端点并成节点；不并的话每条折线是独立连通分量，Dijkstra 找不到路，结果会是**「0 条链路被赋值」而不报错**——必须看 `link_trips_assigned`。
 - `tc_draw_features` 按几何族拆成 `_point/_line/_area` 三套 shapefile，因为一个 shapefile 不能混几何类型；每族单独成层，方便分级配色。
 - 自写 shapefile 只有三点会致命：`PolyLine`/`Polygon` 每条记录开头必须带 **4 个 double 的 bbox**（缺了 TransCAD 弹模态框，表现为导入超时）、`.shp` 头长度是 **总字节/2**、DBF 字段名槽位是 **11 字节**。

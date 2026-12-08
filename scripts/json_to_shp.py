@@ -74,6 +74,33 @@ def box(points):
     return (min(xs), min(ys), max(xs), max(ys))
 
 
+def signed_area(ring):
+    total = 0.0
+    for (x1, y1), (x2, y2) in zip(ring, ring[1:]):
+        total += x1 * y2 - x2 * y1
+    return total / 2.0
+
+
+def orient_rings(shape):
+    """ESRI winding: first ring clockwise, holes counter-clockwise.
+
+    GeoJSON (RFC 7946) asks for the opposite, so a standard polygon written straight out
+    reaches TransCAD as an *inside-out* area. Measured on build 6030: TransCAD logs
+    "Detected inside-out topology", and with no gap between neighbours the layer imports
+    as 0 records with a 0-byte .pts table; with shared edges it silently merges cells
+    (a 4x4 grid arrived as 12 records). Normalising here keeps both cases honest.
+    """
+    fixed = []
+    for index, ring in enumerate(shape):
+        if len(ring) < 4:
+            fixed.append(ring)
+            continue
+        clockwise = signed_area(ring) < 0
+        want_clockwise = index == 0
+        fixed.append(list(reversed(ring)) if clockwise != want_clockwise else list(ring))
+    return fixed
+
+
 def shape_bytes(group, shape):
     """Type-specific record body.
 
@@ -84,6 +111,8 @@ def shape_bytes(group, shape):
     if group == "point":
         x, y = shape[0][0]
         return struct.pack("<idd", 1, x, y)
+    if group == "area":
+        shape = orient_rings(shape)
     flat = [p for ring in shape for p in ring]
     body = struct.pack("<4d", *box(flat))
     # ESRI record layout: <type><box><numparts><numpoints><parts><points>. The numpoints field
