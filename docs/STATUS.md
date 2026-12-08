@@ -57,6 +57,17 @@ minimum needed to see what the GUI shows when automation is refused), and the wh
 `tc_call` / `tc_signature` / `tc_functions` / `tc_macro*` escape hatch, because that is how
 an unmeasured function gets measured.
 
+## Helper scripts that stay off the MCP surface
+
+Three scripts do real work but are run by hand with an explicit path, so they are not tools
+and cost nothing in the tool list:
+
+| Script | What it is for |
+| --- | --- |
+| `scripts/relocate_shp.py` | move a shapefile's geometry into a coordinate window the map can frame |
+| `scripts/render_overlay.py` | paint traced polylines back over the imagery as a visual check |
+| `scripts/merge_strokes.py` | chain traced fragments into whole roads (the tracer cuts at every junction) |
+
 ## Latest round — real network geometry, five findings closed (0.26.0)
 
 Round four's eight findings, resolved as five fixes plus three confirmed boundaries.
