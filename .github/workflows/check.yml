@@ -1,0 +1,49 @@
+name: check
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - uses: actions/setup-node@39370e3970a6d050c480ffad4ff0ed4d3fdee5af # v4.1.0
+        with:
+          node-version: '22'
+
+      - uses: actions/setup-python@0b93645e9fea7318ecaed2b359559ac225c90a2b # v5.3.0
+        with:
+          python-version: '3.11'
+
+      - name: Install Python test dependencies (Pillow + numpy)
+        run: python -m pip install --disable-pip-version-check pillow numpy
+
+      - name: Parse JavaScript
+        run: |
+          node --check lib/index.js
+          node --check lib/paths.mjs
+          node --check bin/dsh-transcad.mjs
+          node --check scripts/antigravity-preflight.mjs
+
+      - name: Compile Python
+        run: |
+          python -m py_compile lib/probe.py lib/deliver.py server/server.py server/selftest.py scripts/_staging.py scripts/analysis_shortest_path.py scripts/json_to_shp.py scripts/make_routes.py scripts/make_taz.py scripts/style_overlay.py
+
+      - name: Dry-run npm pack
+        run: npm pack --dry-run
+
+      - name: Run offline contract tests
+        env:
+          TRANSCAD_SKIP_PYTHON_PROBE: '1'
+        run: npm test
+
+      - name: Validate Antigravity plugin manifest (when agy is available)
+        run: |
+          if (Get-Command agy -ErrorAction SilentlyContinue) {
+            agy plugin validate ./
+          } else {
+            Write-Host "SKIP: agy CLI not installed on runner"
+          }

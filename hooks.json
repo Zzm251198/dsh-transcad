@@ -1,0 +1,12 @@
+{
+  "transcad-preflight": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./scripts/antigravity-preflight.mjs",
+        "timeout": 60
+      }
+    ]
+  }
+}

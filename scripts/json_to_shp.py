@@ -224,7 +224,7 @@ def write_set(stem, group, shapes, records):
     specs = field_specs(records)
     files = []
     for ext, payload in (("shp", shp_bytes(group, shapes)), ("shx", shx_bytes(group, shapes)),
-                         ("dbf", dbf_bytes(records, specs)), ("cpg", b"UTF-8")):
+                         ("dbf", dbf_bytes(records, specs)), ("cpg", b"936")):
         path = f"{stem}.{ext}"
         with open(path, "wb") as fh:
             fh.write(payload)

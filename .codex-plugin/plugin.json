@@ -1,0 +1,8 @@
+{
+  "name": "dsh-transcad",
+  "version": "0.28.0",
+  "description": "Drives the installed TransCAD 6.0 desktop app via GISDK COM/macros, with Frank-Wolfe UE assignment, pixel-verified exports, and an offline three-state delivery gate.",
+  "license": "MIT",
+  "mcpServers": "./.mcp.json",
+  "skills": "./skills/"
+}

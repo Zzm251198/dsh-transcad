@@ -90,13 +90,13 @@ def _shp_bytes(shape_type, shapes):
     body = b""
     index = b""
     offset = 50
-    for box, rec in records:
+    for rec_num, (box, rec) in enumerate(records, start=1):
         content_bytes = len(rec)
         words = content_bytes // 2
-        body += struct.pack(">2i", 1, words) + rec
+        body += struct.pack(">2i", rec_num, words) + rec
         index += struct.pack(">2i", offset, words)
-        offset += 4 + content_bytes
-    return head + body, index
+        offset += 4 + words
+    return head, head + body, index
 
 
 def _cpg_bytes():
@@ -104,21 +104,33 @@ def _cpg_bytes():
 
 
 def write_layer(path, shape_type, shapes, fields, records):
+    from _staging import atomic_write_files
+
     shp = path
     stem, _ = os.path.splitext(shp)
-    os.makedirs(os.path.dirname(os.path.abspath(shp)) or ".", exist_ok=True)
-    body, index = _shp_bytes(shape_type, shapes)
-    with open(shp, "wb") as fh:
-        fh.write(body)
-    with open(stem + ".shx", "wb") as fh:
-        fh.write(struct.pack(">i", 9994) + b"\0" * 20 + struct.pack(">i", (100 + len(index)) // 2))
-        fh.write(struct.pack("<2i", 1000, shape_type) + struct.pack("<4d", *NO_DATA))
-        fh.write(index)
-    with open(stem + ".dbf", "wb") as fh:
-        fh.write(_dbf_bytes(fields, records))
-    with open(stem + ".cpg", "wb") as fh:
-        fh.write(_cpg_bytes())
-    return sorted(os.path.abspath(stem + ext) for ext in (".shp", ".shx", ".dbf", ".cpg"))
+    head, body, index = _shp_bytes(shape_type, shapes)
+    shx_head = head[:24] + struct.pack(">i", (100 + len(index)) // 2) + head[28:]
+    base_name = os.path.basename(stem)
+
+    def _validate(stage):
+        sp = os.path.join(stage, base_name + ".shp")
+        xp = os.path.join(stage, base_name + ".shx")
+        with open(sp, "rb") as fh:
+            sb = fh.read()
+        with open(xp, "rb") as fh:
+            xb = fh.read()
+        if len(xb) != 100 + 8 * len(shapes):
+            raise RuntimeError(f"bad shx length {len(xb)} != {100 + 8 * len(shapes)}")
+        if struct.unpack(">i", sb[:4])[0] != 9994 or struct.unpack(">i", xb[:4])[0] != 9994:
+            raise RuntimeError("bad shapefile magic")
+
+    file_map = {
+        stem + ".shp": body,
+        stem + ".shx": shx_head + index,
+        stem + ".dbf": _dbf_bytes(fields, records),
+        stem + ".cpg": _cpg_bytes(),
+    }
+    return atomic_write_files(file_map, validator=_validate)
 
 
 # --------------------------------------------------------------------------- geometry
@@ -454,10 +466,7 @@ def faces_from_roads(roads):
             continue
         ring = face["ring"]
         cx, cy = polygon_centroid(ring)
-        xs = [p[0] for p in ring]
-        ys = [p[1] for p in ring]
-        area_km2 = (haversine_km((min(xs), min(ys)), (max(xs), min(ys)))
-                    * haversine_km((min(xs), min(ys)), (min(xs), max(ys))))
+        area_km2 = round(ring_area_km2(ring), 6)
         zones.append({"id": len(zones) + 1, "row": 0, "col": 0, "ring": ring,
                       "cx": cx, "cy": cy, "area_km2": area_km2,
                       "vertices": len(ring) - 1})

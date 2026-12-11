@@ -14,7 +14,8 @@ TransCAD 的自动化服务器只暴露迟到绑定的 `Function(函数名, ...�
 
 ## 每次任务开始的三步预检
 
-1. `tc_status` — 看 `connected`、`prog_id`、`program.executable`、`maps`（来自 `GetMapNames` 实测）、`search_path`、`units`、`workdir`。
+0. **权限一致性提醒**：Windows COM 跨进程边界要求 Agent 宿主与 `tcw.exe` 处于**同一用户与同一 UAC 完整性级别**（同为普通用户或同为管理员）；若连接静默失败，优先核对 `tc_status.privilege.elevated` 与 TransCAD 进程权限是否一致。支持设置 `TRANSCAD_DISCOVERY=search` 启用 4 元工具按需发现模式（`tc_search_tools` / `tc_describe_tool` / `tc_call_tool` / `tc_plan_run`）压低常驻上下文。
+1. `tc_status` — 看 `connected`、`prog_id`、`program.executable`、`maps`（来自 `GetMapNames` 实测）、`search_path`、`units`、`workdir`、`privilege`。
 2. `tc_inspect` — 读 `verified_on_this_machine`（能用的）、`argument_contracts_measured`（**参数契约实测值**）、`composition_path`（新图怎么产出）、`rejected_by_this_build`（这版拒绝的）。不要凭记忆调用 rejected 里的东西。
 3. 需要新函数时 `tc_signature` — 返回可编程的 arity：`{"exists": true, "min": 4, "max": 5, "expected_args": "4 to 5,"}`。`exists: false` 就是这版没有。
 
@@ -157,7 +158,7 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 
 - 合法键只有 7 个：`ok`、`file_exists`、`min_bytes`、`min_colors`、`non_blank_ratio`、`min_size`、`changed`。
 - **写错键名会当场判失败**，报错里列出全部合法键（防止 `not_error` 这类拼写被当成通过）。
-- 纯状态步骤（`set_search_path`、`set_units`、`open_map`、`add_layer`、`zoom`、`redraw`、`close_all_maps`、`gui_show`）没有文件产物，用 `{"ok": true}` 校验；对它们写 `min_bytes` 会明确报「这一步没有产物」。
+- 纯状态步骤（`set_search_path`、`set_units`、`open_map`、`add_layer`、`zoom`、`redraw`、`close_all_maps`、`activate`）没有文件产物，用 `{"ok": true}` 校验；对它们写 `min_bytes` 会明确报「这一步没有产物」。
 
 ## 错误分类（`kind`），别只看 message
 
@@ -199,13 +200,13 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 
    7. **不要试图在图上画注记**：`AddAnnotation "Polyline"` 返回 `[1, "drawn"]` 但导出图像素逐字节不变（同一会话里跨 20 万单位的长线也一样），经纬度地图上 `Coord` 是整数值、连 1e-5 度都表达不了。这条工具已移除；要线条就写 GeoJSON 走 `tc_draw_features`，要配色成品图走 `tc_style_overlay`。
 
-   8. **最短路用 `tc_route(layer, node_layer)`**：一次调用完成 `createNetwork` → 取节点 → `ShortestPath` → `PathCoords` → 把路径画成红线。实测 `tc_route(layer="Highway", node_layer="CDF Node Layer")` 返回 `distance 13632472.0 / links 40 / nodes 901`。两个坑：`createNetwork` 要求链接层是当前层，且第 1 参必须留空（写 `"Map|名字"` 报 `Could not load set`）；宏里**不要用块式 `if ... then`**——`if nc <= 0 then` 在 `nc = 901` 时也会进分支，曾让我误判"节点层为空"好几轮。终点目前取节点层首尾节点（宏参数传进来的 `Coord` 不生效，字面量 `Coord(0,0)` 才找得到节点）。
+   8. **最短路用 `tc_route_between(layer, node_layer, x1, y1, x2, y2)`**：一次调用完成 `createNetwork` → 按起终点捕捉节点 → `ShortestPath` → `PathCoords` → 把路径画成线。两个坑：`createNetwork` 要求链接层是当前层，且第 1 参必须留空（写 `"Map|名字"` 报 `Could not load set`）；宏里**不要用块式 `if ... then`**——`if nc <= 0 then` 在 `nc = 901` 时也会进分支，曾让我误判"节点层为空"好几轮。坐标可用 `tc_macro("tc_nodes_probe", [node_layer])` 查询合法节点值。
 5. **窗口尺寸受桌面限制**：客户区比请求少 1–2 像素（`min_size` 已内置 ±2px 容差）；超过桌面工作区时结果给出 `clamped: {requested, actual, desktop, reason}`。看到 `clamped` 就按 `actual` 重写 `min_size`。
 6. **图层名来自 `.map`/`.dbd` 内容，不是文件名。** `DISPLAY.MAP` 打开后地图名是 `U.S. Counties`，图层是 `County / Highway / Place / Railroad …`。用 `tc_list_layers` 拿真实名字。
 7. **相对路径落到 `tc_status.workdir`**（由 `TRANSCAD_WORKDIR` 或 `~/.dsh/transcad.json` 决定，本机是 `C:\Users\ZZ\TransCAD`），不落到 MCP 进程的 cwd。结果里的 `path_info` 会写清 `requested/resolved/base/rebased_from_cwd`；`outside_workdir: true` 表示写到了该目录之外。要写到别处就给绝对路径。
-8. **记录正文读不到。** `GetRecordValues` 要行句柄，句柄来自 `SelectByQuery`，而后者语义层全废。`tc_records` 会如实返回 `ok: false` + `kind: invalid_row_handle`，字段名与条数仍然可读（`tc_layer_info`）。
+8. **记录正文通过宏通道读取**。COM 直调 `GetRecordValues` 无法拿行句柄（`SelectByQuery` 全废），请使用 `tc_layer_records(layer, limit)` 或 `tc_export_table(kind="layer", ...)`；字段名与条数用 `tc_layer_info`。
 9. **`tc_status.maps` 是真的窗口列表**（`GetMapNames`），不是插件自己记的账；`current_layers` 只是当前工作地图的层。
-10. **本机 TransCAD 的窗口默认是隐藏的**（`tcw.exe` 被自动化服务在后台启动）。`tc_activate` 因此常报 `window_not_found`——不是没窗口，是没显示。用 `tc_gui_show` 亮出来（`ShowWindow` + `SWP_NOACTIVATE`，不抢前台），再用 `tc_gui_capture`（`PrintWindow`，窗口被盖住也能截到）取证。两者都只认 `tcw.exe` 进程的顶层窗口，不会去动标题里恰好含 "TransCAD" 的其他程序。
+10. **本机 TransCAD 的窗口默认是隐藏的**（`tcw.exe` 被自动化服务在后台启动）。用 `tc_activate` 置前窗口并回报 `foreground`，用 `tc_screenshot` 截屏取证（窗口被遮挡或隐藏时自动回退 `PrintWindow`）。两者都只认 `tcw.exe` 进程的顶层窗口，不会去动标题里恰好含 "TransCAD" 的其他程序。
 11. **`tcFrame` 没有菜单栏**（`GetMenu` 为 null），`ShowDbox` 从 COM 客户端调会返回 `0x80010105 RPC server is busy`，`RunUIMacro`/`RunMacro` 也不是 GISDK `Function`。所以「全自动点对话框」不成立；正确姿势是插件亮窗口 → 人点 → 插件用 `GetViewNames`/`GetMapLayers`/`tc_export_image` 回读。
 12. **`is already in use` 是僵死的 TransCAD 实例在占表。** 同一句也会用 `being written to by another user` 出现。实测：把 `tcw.exe` 杀掉、`tc_reset` 后，同一个导入调用立刻成功。遇到这个 `kind: file_locked` 先重启 TransCAD，别去改数据。
 13. **失败导入会留下 0 字节 `.bin` + `.DCB` 残件。** 重试前先删掉同名的这些残件，否则它继续报占用。
@@ -228,13 +229,13 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 一条命令：`tc_draw_network(spec=路网.json, map="$map", layer_prefix="Route ")` → 它把 JSON 编译成 shapefile、逐组 `ImportShapefile`、再逐组 `AddLayer`（第 4 参自动解析）。spec 里 `nodes{名:[经度,纬度]}`、`links[{id,from,to,via[[经度,纬度]…],klass,lanes,volume,capacity,speed}]`；`split_by:"klass"` 按等级拆文件。坐标必须写**度**：内部会把度原样写进 shapefile（`coordinate_scale` 回显 1.0）；传 `coord_scale=1e7` 会得到 1e9 量级坐标、导入后 0 条记录。加完层会**自动 frame 到最后一个新图层**（`frame:false` 保留原视图），所以「一次 draw + 一次 export」就能看到几何——不 frame 时导出的是底图，字节数会和加层前一模一样。
 
 **「要做连通性/最短路/OD 矩阵」**
-`createNetwork`/`CreateMatrix`/`ShortestPath` 在本版都停在参数类型或建文件阶段（`Cannot create file …, location might be read-only`）。走 GUI 兜底：`tc_gui_show` → 人在 Network ▸ Create Network 里建网络 → 插件用 `tc_get` 回读 `GetViewNames`/`GetFields`/`GetRecordCount` 确认，再 `tc_export_image` 出图复核。
+桌面网络构建走 GUI 兜底：`tc_activate` → 人在 Network ▸ Create Network 里建网络 → 插件用 `tc_list_layers`/`tc_layer_info`/`tc_export_image` 回读确认；纯外部路网分配直接用 `tc_analysis` + `tc_style_overlay`，两点选路用 `tc_route_between`。
 
 **「放大到某区域再看」**
 在 plan 里插入若干 `zoom` 步（相对缩放），每步后 `redraw`，最后一步 `export_image` 带 `changed: true`。本版没有按范围缩放，只能相对缩放。
 
 **「看看这个图层有什么数据」**
-`tc_layer_info(layer)` 给字段与记录数；`tc_records(layer, limit)` 会明确告诉你记录正文能不能读。
+`tc_layer_info(layer)` 给字段与记录数；`tc_layer_records(layer, limit)` 读记录正文，或 `tc_export_table` 导出 CSV。
 
 **「这个函数到底能不能用」**
 `tc_signature(fn)`：`exists: false` = 这版没有；`exists: true, min/max` = 能调，按这个 arity 传参。
@@ -252,13 +253,7 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
    ["<node layer>"])` and read `Lon`/`Lat` off the returned coords — they are 1e-7 degrees
    and the coord object has no `x`/`y` properties.
 
-10. **A drawing can start from nothing now.** `tc_create_map(name, x, y, width, height)`
-    opens an empty map, then `tc_add_layer` puts data in it. The recipe is
-    `CreateMap(name, {{"Scope", Scope(Coord(x, y), w, h, 0)}})`: one level of nesting, the
-    scope's trailing `0`, and integer coordinates in the map's own units (1e-7 degrees on
-    lat/long, so Boston is `-71060000 / 42360000`). Frame the result before judging it - a
-    fresh 40 000-unit window around Boston is 99.9% blank simply because the data is not
-    in view; `tc_frame_layer` or a 300 000-unit `tc_zoom_scope` shows the network.
+10. **新地图必须基于既有 `.map` 组合**（`tc_create_map` 已在 0.27.0 移除）：新建空窗口无坐标系，导入图层会读出 0 条记录；务必先 `tc_open_map` 打开既有带坐标系的 `.map`，再 `tc_add_layer` 叠加数据并 `tc_frame_layer` 取景。
 
 
 10. **Matrices**: `tc_matrix_cell` reads one cell of a `.mtx`; row and column are the file's
@@ -282,11 +277,11 @@ tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.pn
 
 - `tc_area_draw(map, layer, id, frame=true)`：取该记录的环几何并画成注记，返回顶点数与句柄；
   实测 `County` 8325 → 20 个顶点、句柄 5，导出图上是橙色县界轮廓。
-- 用完要 `tc_area_drop(map, handle)` 清掉——注记句柄是**整数**，不是名字
+- 用完要调 `tc_area_draw(map=..., clear_handle=<handle>)` 清掉——注记句柄是**整数**，不是名字
   （传名字回 `Expected Integer, found String.`）。
 - 这条通道只对**面**要素成立；线/点记录的通用几何读取函数在本版不存在，
   要几何就 `tc_export_shapefile(rewrite=true)`。
-- 版本覆盖度随时查：`tc_functions(status="ready")`（当前 92 个名字里 48 个直接可用）。
+- 版本覆盖度随时查：`tc_functions(status="ready")`（当前 92 个名字里 50 个直接可用）。
 
 ## 出成品图（不用版面图元）
 

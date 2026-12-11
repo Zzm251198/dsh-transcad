@@ -1,0 +1,16 @@
+{
+  "mcpServers": {
+    "transcad": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/dsh-transcad.mjs",
+        "serve"
+      ],
+      "cwd": "${PLUGIN_ROOT}",
+      "env": {
+        "TRANSCAD_HOST": "antigravity"
+      },
+      "timeoutSeconds": 300
+    }
+  }
+}

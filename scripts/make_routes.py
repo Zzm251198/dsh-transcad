@@ -239,24 +239,22 @@ def dbf_bytes(records):
 
 
 def write_set(path, records):
-    """Write name.shp/.shx/.dbf/.cpg for one record list."""
+    """Write name.shp/.shx/.dbf/.cpg atomically via staging + check_set()."""
+    from _staging import atomic_write_files
+
     stem, ext = os.path.splitext(path)
     if ext.lower() != ".shp":
         path = path + ".shp"
         stem = os.path.splitext(path)[0]
     shp, _ = shp_bytes(records)
-    parent = os.path.dirname(os.path.abspath(stem))
-    if parent:
-        os.makedirs(parent, exist_ok=True)
-    with open(stem + ".shp", "wb") as fh:
-        fh.write(shp)
-    with open(stem + ".shx", "wb") as fh:
-        fh.write(shx_bytes(records))
-    with open(stem + ".dbf", "wb") as fh:
-        fh.write(dbf_bytes(records))
-    with open(stem + ".cpg", "w", encoding="ascii") as fh:
-        fh.write("936")   # .dbf text columns are written in GBK (see dbf_bytes)
-    check_set(stem, records)   # never hand a corrupt index to the importer
+    base_name = os.path.basename(stem)
+    file_map = {
+        stem + ".shp": shp,
+        stem + ".shx": shx_bytes(records),
+        stem + ".dbf": dbf_bytes(records),
+        stem + ".cpg": b"936",   # .dbf text columns are written in GBK (see dbf_bytes)
+    }
+    atomic_write_files(file_map, validator=lambda stage: check_set(os.path.join(stage, base_name), records))
     return [stem + e for e in (".shp", ".shx", ".dbf", ".cpg")]
 
 

@@ -97,8 +97,21 @@ def guess_exe(server, installs):
     return None
 
 
+def current_privilege():
+    elevated = None
+    try:
+        import ctypes  # noqa: PLC0415
+        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        elevated = None
+    return {
+        "user": os.environ.get("USERNAME") or os.environ.get("USER") or "",
+        "elevated": elevated,
+    }
+
+
 def main() -> int:
-    out = {"transcad": {"installed": False, "automation": False}}
+    out = {"transcad": {"installed": False, "automation": False}, "privilege": current_privilege()}
     winreg = _winreg()
     if winreg is None:
         out["transcad"]["error"] = "winreg unavailable (not Windows?)"

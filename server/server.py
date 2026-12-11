@@ -26,7 +26,9 @@ from __future__ import annotations
 
 import ctypes
 import glob
+import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -39,7 +41,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.27.0"
+VERSION = "0.28.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -103,6 +105,7 @@ ERROR_KINDS: dict[str, str] = {
     "engine_rejected": "the arguments were accepted and the engine still refused",
     "engine_error": "unclassified engine failure",
     "generator_failed": "the shapefile generator could not build the geometry",
+    "invalid_network": "the network spec failed pre-flight topology or physical invariants",
     "not_connected": "no automation connection",
 }
 
@@ -130,6 +133,7 @@ ERROR_HINTS: dict[str, str] = {
     "engine_rejected": "The call shape was right; the engine refused the operation. tc_inspect lists what was actually observed to work.",
     "engine_error": "Reproduce with tc_call and read the engine sentence.",
     "generator_failed": "make_routes.py writes plain shapefiles; check the spec (an unknown node id is a hard error) and the output directory.",
+    "invalid_network": "fix dangling node references, negative capacity/speed/volume, or out-of-range coordinates before importing or running assignment.",
     "not_connected": "Call tc_status, then tc_reset if TransCAD was restarted.",
 }
 
@@ -418,6 +422,7 @@ class Driver:
         Measured on this build: RunMacro is not a callable entry point (it answers
         'Function undefined.'), while the Macro method takes (name, ui_database, *args).
         """
+        start_watchdog()
         app = self.connect()
         self.calls += 1
         try:
@@ -672,7 +677,13 @@ def verify_step(result: dict[str, Any], expect: dict[str, Any], previous: str | 
     a file.
     """
     result = result if isinstance(result, dict) else {"ok": False}
-    artifact = result.get("path") or result.get("image")
+    artifact = (
+        result.get("path")
+        or result.get("image")
+        or result.get("out")
+        or result.get("matrix")
+        or result.get("geojson")
+    )
     checks: list[dict[str, Any]] = []
     stats: dict[str, Any] = {}
 
@@ -722,9 +733,29 @@ def _require(value: Any, name: str) -> Any:
     return value
 
 
+def _process_privilege() -> dict[str, Any]:
+    """Report current Windows user and UAC elevation for COM integrity diagnostics."""
+    elevated = None
+    try:
+        elevated = bool(ctypes.windll.shell32.IsUserAnAdmin())
+    except Exception:
+        elevated = None
+    return {
+        "user": os.environ.get("USERNAME") or os.environ.get("USER") or "",
+        "elevated": elevated,
+        "integrity_note": (
+            "COM requires the agent host and tcw.exe to run as the same Windows user "
+            "and UAC integrity level (both standard or both administrator)."
+        ),
+    }
+
+
 def tool_status(args: dict[str, Any]) -> dict[str, Any]:
+    priv = _process_privilege()
     out: dict[str, Any] = {
         "server_version": VERSION,
+        "discovery_mode": _discovery_mode(),
+        "privilege": priv,
         "com": {
             "pywin32": win32 is not None,
             "pillow": Image is not None,
@@ -747,7 +778,12 @@ def tool_status(args: dict[str, Any]) -> dict[str, Any]:
         out["connected"] = True
         out["prog_id"] = DRIVER._prog_id
     except GisdkError as exc:
-        out["program"] = exc.as_dict()
+        err = exc.as_dict()
+        err["uac_hint"] = (
+            "If TransCAD is already running, check that both this host and tcw.exe "
+            f"run at the same elevation level (current elevated={priv['elevated']})."
+        )
+        out["program"] = err
     ok, layers = DRIVER.try_call("GetLayerNames")
     out["current_layers"] = list(layers) if ok and layers else []
     live, names = DRIVER.try_call("GetMapNames")
@@ -766,9 +802,91 @@ def tool_status(args: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def _cleanup_transcad_temp() -> int:
+    """Clean %LOCALAPPDATA%\\Temp\\TransCAD\\~* temp artifacts left by tcw.exe."""
+    local_app = os.environ.get("LOCALAPPDATA")
+    if not local_app:
+        return 0
+    tdir = os.path.join(local_app, "Temp", "TransCAD")
+    if not os.path.isdir(tdir):
+        return 0
+    removed = 0
+    for entry in glob.glob(os.path.join(tdir, "~*")):
+        try:
+            if os.path.isdir(entry):
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                os.remove(entry)
+            removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def _validate_network_spec(spec_path: str) -> dict[str, Any]:
+    """Pre-flight topology and physical invariant check for network JSON / GeoJSON."""
+    try:
+        with open(spec_path, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    except Exception as exc:
+        return {"ok": False, "errors": [f"cannot parse JSON: {exc}"]}
+    if not isinstance(data, dict):
+        return {"ok": False, "errors": ["network JSON root must be an object"]}
+    errors: list[str] = []
+    if data.get("type") in ("FeatureCollection", "Feature"):
+        feats = data.get("features") or [] if data.get("type") == "FeatureCollection" else [data]
+        if not feats:
+            errors.append("GeoJSON contains no features")
+        for idx, feat in enumerate(feats[:2000], start=1):
+            props = (feat or {}).get("properties") or {}
+            for k in ("capacity", "cap", "speed", "volume", "flow"):
+                for pk, pv in props.items():
+                    if str(pk).lower() == k and pv not in (None, ""):
+                        try:
+                            if float(pv) < 0:
+                                errors.append(f"feature {idx}: negative {pk}={pv}")
+                        except (TypeError, ValueError):
+                            pass
+    elif "links" in data:
+        nodes = {str(k): v for k, v in (data.get("nodes") or {}).items()}
+        links = data.get("links") or []
+        if not links:
+            errors.append("network spec contains no links")
+        for nk, nv in nodes.items():
+            if not isinstance(nv, (list, tuple)) or len(nv) < 2:
+                errors.append(f"node {nk!r}: invalid coordinate")
+                continue
+            try:
+                x, y = float(nv[0]), float(nv[1])
+                if not (abs(x) <= 180.0 and abs(y) <= 90.0):
+                    errors.append(f"node {nk!r}: coordinate ({x}, {y}) outside WGS84/GCJ02 degree bounds")
+            except (TypeError, ValueError):
+                errors.append(f"node {nk!r}: non-numeric coordinate")
+        for idx, lk in enumerate(links, start=1):
+            u, v = str(lk.get("from", "")), str(lk.get("to", ""))
+            if u not in nodes:
+                errors.append(f"link {lk.get('id', idx)}: references unknown from-node {u!r}")
+            if v not in nodes:
+                errors.append(f"link {lk.get('id', idx)}: references unknown to-node {v!r}")
+            for field_name in ("capacity", "speed", "volume", "lanes"):
+                val = lk.get(field_name)
+                if val not in (None, ""):
+                    try:
+                        if float(val) < 0:
+                            errors.append(f"link {lk.get('id', idx)}: negative {field_name}={val}")
+                    except (TypeError, ValueError):
+                        errors.append(f"link {lk.get('id', idx)}: non-numeric {field_name}={val!r}")
+    return {"ok": len(errors) == 0, "error_count": len(errors), "errors": errors[:25]}
+
+
 def tool_reset(args: dict[str, Any]) -> dict[str, Any]:
     DRIVER.reset()
-    return {"ok": True, "note": "COM reference released; next call reconnects"}
+    cleaned = _cleanup_transcad_temp() if args.get("clean_temp", True) is not False else 0
+    return {
+        "ok": True,
+        "temp_cleaned": cleaned,
+        "note": "COM reference released; next call reconnects",
+    }
 
 
 def tool_signature(args: dict[str, Any]) -> dict[str, Any]:
@@ -779,7 +897,7 @@ def tool_signature(args: dict[str, Any]) -> dict[str, Any]:
 # Calling them would kill the session and any unsaved map, so they are refused with an
 # explanation rather than attempted.
 CRASHY_FUNCTIONS = {
-    "CreateFigure": "measured 2026-12-07: CreateLayout + CreateFigure + SaveLayout answers 0x80010105 (server busy) and wedges every later macro until tc_reset; draw with tc_annotate_line and label with tc_image_text instead.",
+    "CreateFigure": "measured 2026-12-07: CreateLayout + CreateFigure + SaveLayout answers 0x80010105 (server busy) and wedges every later macro until tc_reset; draw with tc_draw_features / tc_style_overlay and label with tc_image_text instead.",
     "AddRecord": "measured 2026-12-07: the layer + field-pair shape reaches the database layer and answers 'dberr, 901' (workspace error), after which even tc_ping fails until TransCAD is restarted. Read with tc_layer_records; create features through ImportShapefile instead.",
     "AddRecords": "measured 2026-12-07: same workspace error (dberr, 901) as AddRecord; the instance has to be restarted afterwards.",
     "SaveLayoutToImage": (
@@ -805,13 +923,26 @@ def tool_call(args: dict[str, Any]) -> dict[str, Any]:
     return {"ok": True, "function": function, "result": _jsonable(result)}
 
 
-#: Shipped matrices that already carry an id grid. CreateMatrix cannot create one - its
-#: first argument never converts to a COM object - so a copy is the only way to get an
-#: .mtx that OpenMatrix will accept.
-MATRIX_TEMPLATES = [
-    r"C:\Users\ZZ\Documents\Caliper\TransCAD Demo 6.0\Tutorial\ASSIGN.MTX",
-    r"C:\Users\ZZ\TransCAD\ASSIGN.MTX",
-]
+def _matrix_templates() -> list[str]:
+    """Locate shipped ASSIGN.MTX templates dynamically without hardcoding a user profile."""
+    candidates: list[str] = [os.path.join(WORKDIR, "ASSIGN.MTX")]
+    home = os.path.expanduser("~")
+    docs_caliper = os.path.join(home, "Documents", "Caliper")
+    if os.path.isdir(docs_caliper):
+        candidates.extend(sorted(glob.glob(os.path.join(docs_caliper, "**", "ASSIGN.MTX"), recursive=True)))
+    exe = (DRIVER.program() or {}).get("executable") if DRIVER.connected else None
+    if exe:
+        prog_dir = os.path.dirname(str(exe))
+        candidates.extend([
+            os.path.join(prog_dir, "Tutorial", "ASSIGN.MTX"),
+            os.path.join(prog_dir, "ASSIGN.MTX"),
+        ])
+    seen: list[str] = []
+    for p in candidates:
+        norm = os.path.normpath(p)
+        if norm not in seen:
+            seen.append(norm)
+    return seen
 
 
 def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
@@ -837,7 +968,7 @@ def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
             raise GisdkError("tc_matrix_create", "template not found: %s" % source,
                              kind_override="missing_file")
     else:
-        source = next((p for p in MATRIX_TEMPLATES if os.path.exists(p)), "")
+        source = next((p for p in _matrix_templates() if os.path.exists(p)), "")
         source_info = None
     if not source or not os.path.exists(source):
         raise GisdkError("tc_matrix_create",
@@ -1516,6 +1647,16 @@ def tool_draw_network(args: dict[str, Any]) -> dict[str, Any]:
             "message": f"network spec not found: {spec}",
             "path_info": spec_info,
         }
+    if not args.get("allow_scaled"):
+        inv = _validate_network_spec(spec)
+        if not inv["ok"]:
+            return {
+                "ok": False,
+                "kind": "invalid_network",
+                "message": "; ".join(inv["errors"][:5]),
+                "errors": inv["errors"],
+                "path_info": spec_info,
+            }
     stem_name = os.path.splitext(os.path.basename(spec))[0]
     raw_out = str(args.get("out") or os.path.join("routes", stem_name + ".shp"))
     out, out_info = resolve_path(raw_out, kind="out")
@@ -1526,6 +1667,19 @@ def tool_draw_network(args: dict[str, Any]) -> dict[str, Any]:
     if split_by:
         cmd += ["--split-by", str(split_by)]
     if args.get("coord_scale") not in (None, ""):
+        raw_scale = str(args["coord_scale"]).strip().lower()
+        if raw_scale not in ("auto", "1", "1.0"):
+            try:
+                scale_val = float(raw_scale)
+            except ValueError:
+                scale_val = 0.0
+            if scale_val >= 1e5 and not args.get("allow_scaled"):
+                return {
+                    "ok": False,
+                    "kind": "wrong_argument_type",
+                    "message": f"refused coord_scale={raw_scale}: scaling degrees by >=1e5 yields 1e9-scale coordinates that import as 0 records and crash SaveMapToImage (-2147417851)",
+                    "hint": "omit coord_scale (default writes degrees unchanged), or pass allow_scaled=true only if you intentionally target a non-degree grid",
+                }
         cmd += ["--coord-scale", str(args["coord_scale"])]
     if not os.path.exists(GENERATOR):
         return {"ok": False, "kind": "missing_file", "message": f"generator not found: {GENERATOR}"}
@@ -1666,7 +1820,7 @@ def tool_fetch_tiles(args: dict[str, Any]) -> dict[str, Any]:
     if lon is None or lat is None:
         return fail({"kind": "missing_required_argument", "message": "give lon and lat (GCJ-02; see tc_place_resolve)"})
     out, out_info = resolve_path(str(args.get("out") or "tiles/area.png"), kind="out")
-    argv = ["--lon", str(float(lon)), "--lat", str(float(lat)),
+    argv = [f"--lon={float(lon)}", f"--lat={float(lat)}",
             "--zoom", str(int(args.get("zoom") or 16)),
             "--grid", str(int(args.get("grid") or 5)),
             "--provider", str(args.get("provider") or "amap"),
@@ -1674,7 +1828,7 @@ def tool_fetch_tiles(args: dict[str, Any]) -> dict[str, Any]:
     report, error = _run_py_script(FETCH_TILES, argv, timeout=300)
     if error:
         return fail({"kind": "generator_failed", "message": error, "path_info": out_info})
-    payload = dict(report, ok=True, path_info=out_info)
+    payload = dict(report, ok=True, path=out, path_info=out_info)
     if os.path.exists(out):
         payload["stats"] = image_stats(out)
     return payload
@@ -1703,10 +1857,10 @@ def tool_calibrate_image(args: dict[str, Any]) -> dict[str, Any]:
         out, out_info = os.path.splitext(path)[0] + ".json", path_info
     argv = [path, "-o", out]
     if bounds:
-        argv += ["--bounds", str(bounds)]
+        argv += [f"--bounds={bounds}"]
     for point in pixels:
         try:
-            argv += ["--pixel", f"{float(point['lon'])},{float(point['lat'])},{float(point['px'])},{float(point['py'])}"]
+            argv += [f"--pixel={float(point['lon'])},{float(point['lat'])},{float(point['px'])},{float(point['py'])}"]
         except (KeyError, TypeError, ValueError):
             return fail({"kind": "wrong_argument_type",
                          "message": "each pixel control point needs lon, lat, px, py numbers"})
@@ -1741,7 +1895,7 @@ def tool_place_resolve(args: dict[str, Any]) -> dict[str, Any]:
     elif url:
         argv += ["--url", str(url)]
     else:
-        argv += ["--lonlat", str(lonlat), "--datum", str(args.get("datum") or "gcj02")]
+        argv += [f"--lonlat={lonlat}", "--datum", str(args.get("datum") or "gcj02")]
     if args.get("out"):
         out, out_info = resolve_path(str(args["out"]), kind="out")
         argv += ["-o", out]
@@ -1787,7 +1941,7 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "kind": "missing_file", "message": f"mosaic JSON not found: {geo}"}
         argv += ["--geo", geo]
     elif args.get("bbox"):
-        argv += ["--bbox", str(args["bbox"])]
+        argv += [f"--bbox={args['bbox']}"]
     elif not zones_path and not from_roads:
         return {"ok": False, "kind": "missing_required_argument",
                 "message": "give from_roads (one zone per enclosed block), zones (GeoJSON "
@@ -1852,13 +2006,13 @@ def tool_style_overlay(args: dict[str, Any]) -> dict[str, Any]:
                         "message": f"{key} not found: {value}", "path_info": info}
             argv += [flag, value]
     if args.get("bbox"):
-        argv += ["--bbox", str(args["bbox"])]
+        argv += [f"--bbox={args['bbox']}"]
     if args.get("nodes"):
         argv += ["--nodes"]
     report, error = _run_py_script(STYLE_OVERLAY, argv)
     if error:
         return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
-    payload = dict(report, ok=True, path_info=out_info)
+    payload = dict(report, ok=True, path=out, path_info=out_info)
     if os.path.exists(out):
         payload["stats"] = image_stats(out)
     return payload
@@ -1928,12 +2082,26 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
     network, network_info = resolve_path(_require(args.get("network"), "network"), kind="in")
     if not os.path.exists(network):
         return {"ok": False, "kind": "missing_file", "message": f"network not found: {network}", "path_info": network_info}
+    inv = _validate_network_spec(network)
+    if not inv["ok"]:
+        return {
+            "ok": False,
+            "kind": "invalid_network",
+            "message": "; ".join(inv["errors"][:5]),
+            "errors": inv["errors"],
+            "path_info": network_info,
+        }
     out, out_info = resolve_path(str(args.get("out") or "analysis/assignment.json"), kind="out")
     argv = ["--network", network, "--out", out,
             "--speed", str(float(args.get("speed", 40))),
             "--capacity", str(float(args.get("capacity", 200))),
             "--trips", str(float(args.get("trips", 50))),
-            "--snap-m", str(float(args.get("snap_m", 15)))]
+            "--snap-m", str(float(args.get("snap_m", 15))),
+            "--method", str(args.get("method") or "aon")]
+    if args.get("max_iter") is not None:
+        argv += ["--max-iter", str(int(args["max_iter"]))]
+    if args.get("rel_gap") is not None:
+        argv += ["--rel-gap", str(float(args["rel_gap"]))]
     if args.get("one_way"):
         # Default is two-way: a road link carries traffic both ways, and the FWD/BWD split
         # in the report is what distinguishes "unused link" from "direction ignored".
@@ -2108,7 +2276,7 @@ def tool_route_between(args: dict[str, Any]) -> dict[str, Any]:
             "node_layer": node_layer,
             "requested": [x1, y1, x2, y2],
             "result": result,
-            "hint": "the points must lie within a few miles of the node layer; widen the points or use tc_route (first and last node)",
+            "hint": "the points must lie within a few miles of the node layer; call tc_macro('tc_nodes_probe', [node_layer]) to inspect valid coordinates",
             "ui_database": db,
         }
     return {
@@ -2429,9 +2597,9 @@ def tool_activate(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_screenshot(args: dict[str, Any]) -> dict[str, Any]:
-    if ImageGrab is None:
-        return {"ok": False, "kind": "missing_dependency", "message": "Pillow ImageGrab is unavailable"}
-    window, windows = _pick_window(args)
+    if Image is None:
+        return {"ok": False, "kind": "missing_dependency", "message": "Pillow is unavailable"}
+    window, windows = _pick_window(args, include_hidden=True)
     if window is None:
         return _no_window_payload(windows)
 
@@ -2450,16 +2618,35 @@ def tool_screenshot(args: dict[str, Any]) -> dict[str, Any]:
     if not user32.GetWindowRect(window["hwnd"], ctypes.byref(rect)):
         return {"ok": False, "kind": "window_error", "message": "GetWindowRect failed", "title": window["title"]}
     box = (rect.left, rect.top, rect.right, rect.bottom)
-    try:
-        with ImageGrab.grab(bbox=box, all_screens=True) as shot:
-            shot.save(path)
-    except Exception as exc:
-        return {"ok": False, "kind": "capture_failed", "message": str(exc), "box": list(box)}
+    foreground = int(user32.GetForegroundWindow() or 0) == window["hwnd"]
+    method = "ImageGrab"
+    if not foreground or not window.get("visible") or ImageGrab is None:
+        pw = _print_window_png(window["hwnd"], path)
+        if pw.get("ok"):
+            method = "PrintWindow"
+        elif ImageGrab is not None and window.get("visible"):
+            try:
+                with ImageGrab.grab(bbox=box, all_screens=True) as shot:
+                    shot.save(path)
+            except Exception as exc:
+                return {"ok": False, "kind": "capture_failed", "message": str(exc), "box": list(box)}
+        else:
+            return {**pw, "window": {"hwnd": window["hwnd"], "title": window["title"]}, "box": list(box)}
+    else:
+        try:
+            with ImageGrab.grab(bbox=box, all_screens=True) as shot:
+                shot.save(path)
+        except Exception as exc:
+            pw = _print_window_png(window["hwnd"], path)
+            if not pw.get("ok"):
+                return {"ok": False, "kind": "capture_failed", "message": str(exc), "box": list(box)}
+            method = "PrintWindow"
     stats = image_stats(path)
     stats.pop("path", None)
     return {
         "ok": stats.get("ok", False),
         "window": {"hwnd": window["hwnd"], "title": window["title"]},
+        "capture_method": method,
         "box": list(box),
         "path": path,
         "path_info": path_info,
@@ -2682,23 +2869,34 @@ def tool_functions(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_area_draw(args: dict[str, Any]) -> dict[str, Any]:
-    """Draw one area record's own geometry, and optionally frame on it.
+    """Draw one area record's own polygon geometry, or clear a prior annotation handle.
 
     `GetArea(id)` answers `{1, {parts}, {Coord, ...}}` on this build, so an area
     record can hand back its rings - the one geometry channel that is not missing
-    (`GetRecordCoords` and friends do not exist). The vertices go straight from the
-    macro into a polyline annotation, because a Coord cannot be taken apart in the
-    host and still be a Coord. `AddAnnotation` returns an Integer handle, which
-    `tc_area_drop` accepts.
+    (`GetRecordCoords` and friends do not exist). Pass `clear_handle` (the integer
+    handle returned by an earlier call) to drop that annotation without needing a
+    separate tool.
     """
     mapname = _require(args.get("map"), "map")
+    db = ensure_macro_db()
+    if args.get("clear_handle") is not None:
+        try:
+            handle = int(args["clear_handle"])
+        except (TypeError, ValueError):
+            raise GisdkError("tc_area_draw", "clear_handle must be an integer annotation handle",
+                             kind_override="wrong_argument_type")
+        try:
+            result = DRIVER.macro("tc_area_drop", db, mapname, handle)
+        except GisdkError as exc:
+            return fail(exc, map=mapname, handle=handle, ui_database=db)
+        ok = isinstance(result, (list, tuple)) and bool(result) and result[0] == 1
+        return {"ok": ok, "map": mapname, "cleared_handle": handle, "result": _jsonable(result), "ui_database": db}
     layer = _require(args.get("layer"), "layer")
     if args.get("id") is None:
-        raise GisdkError("tc_area_draw", "an area record id is required",
+        raise GisdkError("tc_area_draw", "an area record id is required (or pass clear_handle to drop an annotation)",
                          kind_override="missing_required_argument")
     rid = args.get("id")
     frame = 1 if args.get("frame") else 0
-    db = ensure_macro_db()
     try:
         result = DRIVER.macro("tc_area_draw", db, mapname, layer, rid, frame)
     except GisdkError as exc:
@@ -2836,18 +3034,89 @@ def _subst(value: Any, state: dict[str, Any]) -> Any:
     return value
 
 
+def _step_fingerprint(step_id: str, tool: str, step_args: Any, cache_inputs: list[str]) -> str:
+    """Recursive SHA-256 fingerprint over step args and optional input files/directories."""
+    h = hashlib.sha256()
+    h.update(step_id.encode("utf-8"))
+    h.update(tool.encode("utf-8"))
+    h.update(_strict_dumps(step_args, sort_keys=True).encode("utf-8"))
+    for raw in sorted(cache_inputs or []):
+        resolved, _ = resolve_path(str(raw), kind="in")
+        h.update(str(raw).encode("utf-8"))
+        if os.path.isfile(resolved):
+            h.update(b"<file>")
+            with open(resolved, "rb") as fh:
+                h.update(hashlib.sha256(fh.read()).digest())
+        elif os.path.isdir(resolved):
+            h.update(b"<dir>")
+            files = sorted(
+                os.path.join(dp, fn)
+                for dp, _dn, fns in os.walk(resolved)
+                for fn in fns
+            )
+            if not files:
+                h.update(b"<empty_dir>")
+            for fpath in files:
+                h.update(os.path.relpath(fpath, resolved).replace("\\", "/").encode("utf-8"))
+                with open(fpath, "rb") as fh:
+                    h.update(hashlib.sha256(fh.read()).digest())
+        else:
+            h.update(b"<absent>")
+    return h.hexdigest()
+
+
+def _load_plan_checkpoint(ckpt_path: str, plan_id: str, quarantined: list[str]) -> dict[str, Any]:
+    if not os.path.exists(ckpt_path):
+        return {"schema_version": "1", "plan_id": plan_id, "completed": {}}
+    try:
+        with open(ckpt_path, "r", encoding="utf-8") as fh:
+            raw = json.load(fh)
+        if not isinstance(raw, dict) or raw.get("plan_id") != plan_id or not isinstance(raw.get("completed"), dict):
+            raise ValueError("checkpoint schema mismatch")
+        return raw
+    except Exception:
+        bak = f"{ckpt_path}.corrupt.{int(time.time() * 1000)}.bak"
+        try:
+            os.replace(ckpt_path, bak)
+            quarantined.append(bak)
+        except OSError:
+            pass
+        return {"schema_version": "1", "plan_id": plan_id, "completed": {}}
+
+
+def _save_plan_checkpoint(ckpt_path: str, data: dict[str, Any]) -> None:
+    tmp = ckpt_path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(_strict_dumps(data, indent=2) + "\n")
+    os.replace(tmp, ckpt_path)
+
+
 def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
     steps = args.get("steps")
     if not isinstance(steps, list) or not steps:
         return {"ok": False, "error": {"message": "steps must be a non-empty array"}}
     stop_on_error = bool(args.get("stop_on_error", True))
-    journal_dir = os.path.abspath(args.get("journal_dir") or os.path.join(WORKDIR, ".transcad-runs"))
+    resume = bool(args.get("resume", False))
+    use_cache = bool(args.get("use_cache", resume))
+    plan_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(args.get("plan_id") or "default")).strip("_") or "default"
+    journal_dir = os.path.abspath(
+        args.get("journal_dir")
+        or os.environ.get("TRANSCAD_JOURNAL_DIR")
+        or os.path.join(WORKDIR, ".transcad-runs")
+    )
     os.makedirs(journal_dir, exist_ok=True)
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
+    quarantined: list[str] = []
+    ckpt_path = os.path.join(journal_dir, f"{plan_id}_checkpoint.json")
+    ckpt = _load_plan_checkpoint(ckpt_path, plan_id, quarantined) if use_cache else {"schema_version": "1", "plan_id": plan_id, "completed": {}}
+    completed = ckpt["completed"]
     journal: dict[str, Any] = {
         "run_id": run_id,
+        "plan_id": plan_id,
+        "use_cache": use_cache,
         "started": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "steps": [],
+        "quarantined_checkpoints": quarantined,
     }
     previous_image: str | None = None
     any_failed = False
@@ -2864,7 +3133,28 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
         tool = str(raw.get("tool") or "").removeprefix("tc_").removeprefix("transcad_")
         step_args = _subst(raw.get("args") or {}, state)
         expect = raw.get("expect") or {}
+        cache_inputs = raw.get("cache_inputs") or []
+        fp = _step_fingerprint(step_id, tool, step_args, cache_inputs) if use_cache else None
         record: dict[str, Any] = {"index": index, "id": step_id, "tool": tool, "args": step_args}
+
+        if use_cache and step_id in completed and isinstance(completed[step_id], dict) and completed[step_id].get("fingerprint") == fp:
+            cached_entry = completed[step_id]
+            cached_art = cached_entry.get("artifact")
+            if not cached_art or os.path.exists(str(cached_art)):
+                record.update({
+                    "ok": True,
+                    "cached": True,
+                    "status": "CACHED_PASS",
+                    "ms": 0,
+                    "result": cached_entry.get("result") or {"ok": True, "cached": True},
+                })
+                for k, v in (cached_entry.get("state_patch") or {}).items():
+                    state[k] = v
+                if cached_art:
+                    previous_image = str(cached_art)
+                journal["steps"].append(record)
+                continue
+
         started = time.time()
         handler = PLAN_TOOLS.get(tool)
         if handler is None:
@@ -2883,22 +3173,43 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
             result = {"ok": False, "error": {"message": f"{type(exc).__name__}: {exc}"}}
         record["result"] = result
         record["ok"] = bool(result.get("ok"))
+        record["cached"] = False
         record["ms"] = int((time.time() - started) * 1000)
+        state_patch: dict[str, Any] = {}
         if isinstance(result, dict):
-            for key in ("map", "view", "path", "layers", "search_path", "units"):
+            for key in ("map", "view", "layer", "path", "layers", "search_path", "units"):
                 if result.get(key):
                     state[key] = result[key]
-            if result.get("path"):
-                state["artifact"] = result["path"]
+                    state_patch[key] = result[key]
+            artifact = (
+                result.get("path")
+                or result.get("image")
+                or result.get("out")
+                or result.get("matrix")
+                or result.get("geojson")
+            )
+            if artifact:
+                state["artifact"] = artifact
+                state_patch["artifact"] = artifact
             if step_id:
-                state[step_id] = result.get("path") or result.get("map") or state.get(step_id)
-
-        artifact = result.get("path") or result.get("image")
+                step_val = artifact or result.get("map") or result.get("layer") or state.get(step_id)
+                state[step_id] = step_val
+                state_patch[step_id] = step_val
+        else:
+            artifact = None
         if expect:
             record["verification"] = verify_step(result, expect, previous_image)
             record["ok"] = record["ok"] and record["verification"]["ok"]
         if record["ok"] and artifact:
             previous_image = artifact
+        if record["ok"] and use_cache and fp:
+            completed[step_id] = {
+                "fingerprint": fp,
+                "artifact": artifact,
+                "state_patch": state_patch,
+                "completed_at": time.time(),
+            }
+            _save_plan_checkpoint(ckpt_path, ckpt)
         if not record["ok"]:
             any_failed = True
         journal["steps"].append(record)
@@ -2910,8 +3221,10 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
     journal["state"] = state
     journal_path = os.path.join(journal_dir, f"run-{run_id}.json")
     with open(journal_path, "w", encoding="utf-8") as fh:
-        json.dump(journal, fh, ensure_ascii=False, indent=2)
+        fh.write(_strict_dumps(journal, indent=2))
     journal["journal_path"] = journal_path
+    if use_cache:
+        journal["checkpoint_path"] = ckpt_path
     return journal
 
 
@@ -3301,21 +3614,23 @@ def tool_layer_records(args):
     y = args.get("y")
     from_point = x is not None and y is not None
     macro = "tc_layer_values" if from_point else "tc_layer_rows"
+    db = ensure_macro_db()
     try:
         if from_point:
-            result = DRIVER.macro(macro, UI_DB, layer, x, y, limit)
+            result = DRIVER.macro(macro, db, layer, x, y, limit)
         else:
-            result = DRIVER.macro(macro, UI_DB, layer, limit)
+            result = DRIVER.macro(macro, db, layer, limit)
     except GisdkError as mac_err:
         if "couldn't find macro" not in mac_err.message.lower():
             raise
         # The library on disk knows this macro but the loaded UI database predates it:
         # rebuild once and retry, instead of telling the caller to run tc_macro_build.
         tool_macro_build({})
+        db = UI_DB
         if from_point:
-            result = DRIVER.macro(macro, UI_DB, layer, x, y, limit)
+            result = DRIVER.macro(macro, db, layer, x, y, limit)
         else:
-            result = DRIVER.macro(macro, UI_DB, layer, limit)
+            result = DRIVER.macro(macro, db, layer, limit)
     code = result[0] if isinstance(result, (list, tuple)) and result else None
     if code != 1:
         return fail({
@@ -3335,7 +3650,7 @@ def tool_layer_records(args):
         "fields": fields,
         "records": [[pair[1] for pair in row] for row in rows],
         "searched_from": "x/y" if from_point else "layer scope centre",
-        "ui_database": UI_DB,
+        "ui_database": db,
     }
 
 
@@ -3423,13 +3738,15 @@ def tool_export_shapefile(args: dict[str, Any]) -> dict[str, Any]:
         os.makedirs(parent, exist_ok=True)
         info = dict(info or {})
         info["directory_created"] = True
+    db = ensure_macro_db()
     try:
-        result = DRIVER.macro("tc_export_shp", UI_DB, layer, path)
+        result = DRIVER.macro("tc_export_shp", db, layer, path)
     except GisdkError as mac_err:
         if "couldn't find macro" not in mac_err.message.lower():
             raise
         tool_macro_build({})
-        result = DRIVER.macro("tc_export_shp", UI_DB, layer, path)
+        db = UI_DB
+        result = DRIVER.macro("tc_export_shp", db, layer, path)
     code = result[0] if isinstance(result, (list, tuple)) and result else None
     if code != 1:
         return fail({
@@ -3455,7 +3772,7 @@ def tool_export_shapefile(args: dict[str, Any]) -> dict[str, Any]:
         "shape_type": survey["shape_type"],
         "bbox": survey["bbox"],
         "attributes_written": any(f["path"].endswith(".dbf") for f in files),
-        "ui_database": UI_DB,
+        "ui_database": db,
     }
     if not payload["attributes_written"]:
         payload["note"] = ("measured on this build: ExportShapefile writes .shp + .shx only. "
@@ -3467,17 +3784,93 @@ def tool_export_shapefile(args: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
+def _verify_csv_integrity(csv_path: str) -> dict[str, Any]:
+    """Validate exported FFB CSV has real rows and no >1e15 alignment garbage."""
+    import csv as _csv
+
+    if not os.path.exists(csv_path) or os.path.getsize(csv_path) == 0:
+        return {"data_integrity_ok": False, "rows": 0, "columns": 0, "garbage_hits": 0}
+    with open(csv_path, "r", encoding="utf-8-sig", errors="replace") as fh:
+        reader = _csv.reader(fh)
+        header = next(reader, [])
+        rows = [r for r in reader if any(cell.strip() for cell in r)]
+    garbage_hits = 0
+    for row in rows[:50]:
+        for cell in row:
+            try:
+                if abs(float(cell)) > 1e15:
+                    garbage_hits += 1
+            except ValueError:
+                pass
+    return {
+        "data_integrity_ok": len(rows) > 0 and garbage_hits == 0,
+        "rows": len(rows),
+        "columns": len(header),
+        "header": header,
+        "garbage_hits": garbage_hits,
+    }
+
+
 def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
-    """Write attribute values or matrix cells to a CSV file.
+    """Write attribute values, matrix cells, or a native FFB (.bin/.DCB) table to UTF-8 CSV.
 
     kind="layer"  -> layer, limit (default 200), optional x/y search point
     kind="matrix" -> source (a .mtx file), rows[], columns[]
+    kind="ffb"    -> source (a .bin or sibling .dbd file); opens via COM OpenTable("FFB")
+                     and exports the full table with ExportView("CSV") without a map window.
     The CSV is UTF-8 with a BOM so Excel opens CJK column headers correctly.
     """
     import csv
 
     kind = (args.get("kind") or "layer").strip().lower()
-    path, path_info = resolve_path(_require(args.get("path"), "path"))
+    path, path_info = resolve_path(_require(args.get("path"), "path"), kind="out")
+
+    if kind == "ffb":
+        raw_src = _require(args.get("source"), "source")
+        src, src_info = resolve_path(str(raw_src), kind="in")
+        if src.lower().endswith(".dbd"):
+            sibling_bin = os.path.splitext(src)[0] + ".bin"
+            if os.path.exists(sibling_bin):
+                src = sibling_bin
+            elif os.path.exists(os.path.splitext(src)[0] + ".BIN"):
+                src = os.path.splitext(src)[0] + ".BIN"
+        if not os.path.exists(src):
+            raise GisdkError("OpenTable", f"FFB table file not found: {src}", kind_override="missing_file")
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+        raw_out = path + ".raw.csv"
+        view = None
+        try:
+            view = DRIVER.call("OpenTable", "DSH_FFB_Export", "FFB", [src, None])
+            if not view:
+                raise GisdkError("OpenTable", f"OpenTable returned null for {src}", kind_override="engine_rejected")
+            DRIVER.call("ExportView", f"{view}|", "CSV", raw_out, None, [["CSV Header", "True"]])
+        finally:
+            if view:
+                DRIVER.try_call("CloseView", view)
+        # Re-encode to UTF-8 with BOM for consistent Excel/CJK handling
+        with open(raw_out, "r", encoding="gbk", errors="replace") as src_fh:
+            text = src_fh.read()
+        try:
+            os.remove(raw_out)
+        except OSError:
+            pass
+        with open(path, "w", encoding="utf-8-sig", newline="") as dst_fh:
+            dst_fh.write(text)
+        integrity = _verify_csv_integrity(path)
+        return {
+            "ok": bool(integrity["data_integrity_ok"]),
+            "kind": "ffb",
+            "source": src,
+            "path": path,
+            "path_info": path_info,
+            "source_path_info": src_info,
+            "columns": integrity.get("header") or [],
+            "rows_written": integrity["rows"],
+            "bytes": os.path.getsize(path) if os.path.exists(path) else 0,
+            "integrity": integrity,
+        }
 
     def _run_macro(name: str, *call_args: Any) -> Any:
         try:
@@ -3491,11 +3884,13 @@ def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
     if kind == "layer":
         layer = _require(args.get("layer"), "layer")
         limit = int(args.get("limit") or 200)
-        # tc_layer_values is (layer, x, y, max_rows); the radius inside the macro is
-        # huge, so the search point only decides the order of the rows returned.
-        px = int(args["x"]) if args.get("x") is not None else 0
-        py = int(args["y"]) if args.get("y") is not None else 0
-        result = _run_macro("tc_layer_values", layer, px, py, limit)
+        if args.get("x") is not None and args.get("y") is not None:
+            px, py = int(args["x"]), int(args["y"])
+            result = _run_macro("tc_layer_values", layer, px, py, limit)
+        else:
+            # Use the layer's own scope centre (tc_layer_rows) rather than Coord(0, 0),
+            # which can return null when map units or projection exclude (0, 0).
+            result = _run_macro("tc_layer_rows", layer, limit)
         # Measured shape: [1, row_count, rows] where each row is a list of
         # [field_name, value] pairs -- not a flat value list.
         if not isinstance(result, (list, tuple)) or len(result) < 3 or result[0] != 1:
@@ -3650,8 +4045,8 @@ CAPABILITIES = {
         "tc_analysis must fuse segment ends (snap_m) or it reports 0 trips assigned."
     ),
     "gui_fallback": {
-        "the window exists": "tcw.exe owns a tcFrame window even when the automation server started it; it is only hidden, so tc_gui_show (ShowWindow + SetWindowPos/SWP_NOACTIVATE) puts the real GUI on screen without stealing the foreground",
-        "capture": "tc_gui_capture uses PrintWindow + GetDIBits, so it returns real pixels while the window is covered, unfocused or hidden (measured: 1440x753, 1195 colours on this machine)",
+        "the window exists": "tcw.exe owns a tcFrame window even when the automation server started it; it is only hidden, so tc_activate brings the real GUI window forward and reports whether it reached the foreground",
+        "capture": "tc_screenshot uses ImageGrab when focused and automatically falls back to PrintWindow + GetDIBits when covered or hidden, returning real pixels and pixel stats",
         "what the GUI adds": "dialogs the GISDK surface refuses: per-view selection queries, CreateNetwork, CreateMap, thematic maps, style editors. A person clicks them; the plugin reads the result back with GetViewNames / GetMapLayers / tc_export_image",
         "measured_limits": "the frame has no menu bar (GetMenu is null), ShowDbox answers 0x80010105 'RPC server is busy' from this COM client, RunUIMacro/RunMacro are not reachable as GISDK Functions, and createNetwork answers 'Cannot create file <layer>, location might be read-only' while the layer file is locked by an open map",
         "clicking": "coordinate clicking is not dependable here: the harness chat window takes the foreground, so SetCursorPos + mouse_event landed on the chat, not the map",
@@ -3684,8 +4079,14 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_reset",
-        "description": "Release the COM reference so the next call reconnects to TransCAD. Use after TransCAD was restarted or crashed.",
-        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "description": "Release the COM reference so the next call reconnects to TransCAD, and clean stale %LOCALAPPDATA%\\Temp\\TransCAD\\~* temp locks. Use after TransCAD was restarted or crashed.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "clean_temp": {"type": "boolean", "description": "clean stale TransCAD temp artifacts, default true"},
+            },
+            "additionalProperties": False,
+        },
         "handler": tool_reset,
     },
     {
@@ -3931,9 +4332,10 @@ TOOLS: list[dict[str, Any]] = [
                 "layer_prefix": S("prefix for the created layer names"),
                 "dbd_dir": S("directory for the imported .dbd files; default next to the .shp"),
                 "coord_scale": S("coordinate factor applied before writing the shapefile; default "
-                                 "auto writes whole degrees unchanged. A 1e7 factor targets "
-                                 "TransCAD's 1e-7 lat/long grid and makes ImportShapefile keep "
-                                 "0 records (measured)"),
+                                 "auto writes whole degrees unchanged. Values >= 1e5 are refused "
+                                 "unless allow_scaled=true because 1e9-scale coordinates import as "
+                                 "0 records and crash SaveMapToImage (-2147417851)"),
+                "allow_scaled": {"type": "boolean", "description": "override the coord_scale >= 1e5 safety guard"},
                 "frame": {"type": "boolean",
                           "description": "frame the window on the last added layer (default true); "
                                          "without it an export shows the basemap only, because "
@@ -4054,6 +4456,10 @@ TOOLS: list[dict[str, Any]] = [
                 "geo": S("mosaic JSON, enables the overlay image"),
                 "base": S("background image for the overlay"),
                 "line_width": N("overlay line width; default 3"),
+                "method": {"type": "string", "enum": ["aon", "ue"],
+                           "description": "aon = all-or-nothing (default); ue = Frank-Wolfe BPR User Equilibrium"},
+                "max_iter": N("Frank-Wolfe UE max iterations; default 60"),
+                "rel_gap": N("Frank-Wolfe UE relative gap tolerance; default 0.001"),
                 "out": S("output JSON; default analysis/assignment.json"),
             },
             "required": ["network"],
@@ -4145,7 +4551,7 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_route_between",
-        "description": "Route between two caller-supplied points and draw the path. Each point is snapped to the nearest node within a 5 mile radius (converted to map units through GetUnitSize), then createNetwork -> ShortestPath -> PathCoords -> a polyline annotation. Use this when the trip matters; tc_route is the same call with the endpoints fixed to the node layer's first and last node.",
+        "description": "Route between two caller-supplied points and draw the path. Each point is snapped to the nearest node within a 5 mile radius (converted to map units through GetUnitSize), then createNetwork -> ShortestPath -> PathCoords -> a polyline annotation.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -4398,6 +4804,9 @@ TOOLS: list[dict[str, Any]] = [
                 },
                 "stop_on_error": {"type": "boolean", "description": "default true"},
                 "journal_dir": S("where to write run-<id>.json, default <workdir>/.transcad-runs"),
+                "plan_id": S("stable plan identifier for checkpoint caching; default 'default'"),
+                "resume": {"type": "boolean", "description": "skip already-completed steps whose input fingerprint matches the checkpoint"},
+                "use_cache": {"type": "boolean", "description": "enable SHA-256 input fingerprint caching and checkpoint persistence"},
             },
             "required": ["steps"],
             "additionalProperties": False,
@@ -4423,16 +4832,17 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_area_draw",
-        "description": "Draw one area record's own polygon geometry as an annotation and optionally frame on it. GetArea(id) returns the rings on this build, so an area record can be shown without exporting. Returns the vertex count and the annotation handle that tc_area_drop takes.",
+        "description": "Draw one area record's own polygon geometry as an annotation and optionally frame on it, or clear a previously drawn annotation by passing clear_handle. GetArea(id) returns the rings on this build, so an area record can be shown without exporting.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "map": S("map name, e.g. New England Counties"),
-                "layer": S("area layer, e.g. County"),
-                "id": {"type": ["integer", "string"], "description": "record id, e.g. 8325"},
+                "layer": S("area layer, e.g. County (required when drawing)"),
+                "id": {"type": ["integer", "string"], "description": "record id, e.g. 8325 (required when drawing)"},
                 "frame": {"type": "boolean", "description": "also set the map scope to the polygon extent"},
+                "clear_handle": {"type": "integer", "description": "drop an earlier annotation handle instead of drawing"},
             },
-            "required": ["map", "layer", "id"],
+            "required": ["map"],
             "additionalProperties": False,
         },
         "handler": tool_area_draw,
@@ -4457,12 +4867,13 @@ TOOLS: list[dict[str, Any]] = [
         "description": (
             "Write values to a UTF-8 CSV. kind='layer' dumps a layer's records "
             "(layer, limit, optional x/y); kind='matrix' dumps chosen matrix cells "
-            "(source .mtx, rows[], columns[])."
+            "(source .mtx, rows[], columns[]); kind='ffb' opens a native .bin/.DCB "
+            "(or sibling .dbd) via COM OpenTable('FFB') and exports the full table."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
-                "kind": {"type": "string", "enum": ["layer", "matrix"]},
+                "kind": {"type": "string", "enum": ["layer", "matrix", "ffb"]},
                 "path": {"type": "string"},
                 "layer": {"type": "string"},
                 "limit": {"type": "integer"},
@@ -4480,14 +4891,170 @@ TOOLS: list[dict[str, Any]] = [
 
 TOOL_INDEX = {t["name"]: t for t in TOOLS}
 
+# ---------------------------------------------------------------------------
+# On-demand tool discovery (TRANSCAD_DISCOVERY=search)
+# ---------------------------------------------------------------------------
+# Keeps idle MCP context under ~500 tokens (4 entry tools instead of 53 schemas)
+# while preserving full compatibility with direct 53-tool mode by default.
+
+_SEARCH_SYNONYMS: dict[str, list[str]] = {
+    "路网": ["network", "route", "links", "road", "draw_network", "draw_features"],
+    "小区": ["taz", "zone", "centroid", "make_taz"],
+    "矩阵": ["matrix", "mtx", "od", "matrix_create", "matrix_cell", "matrix_set", "matrix_values"],
+    "分配": ["analysis", "assignment", "ue", "frank", "wolfe", "shortest", "vc"],
+    "出图": ["export_image", "image_text", "style_overlay", "verify_image", "png"],
+    "专题": ["style_overlay", "vc", "volume", "class", "legend"],
+    "瓦片": ["fetch_tiles", "tile", "mosaic", "place_resolve", "calibrate_image"],
+    "地名": ["place_resolve", "gcj", "wgs", "bd09"],
+    "图层": ["layer", "add_layer", "list_layers", "layer_info", "layer_records", "rename_layer", "set_layer_visibility", "frame_layer"],
+    "缩放": ["zoom", "zoom_scope", "frame_layer"],
+    "表": ["export_table", "ffb", "csv", "layer_records"],
+    "宏": ["macro", "macro_build", "dialogs", "run_macro"],
+    "窗口": ["activate", "screenshot", "dialogs"],
+    "导入": ["import_shapefile", "draw_network", "draw_features"],
+    "导出": ["export_image", "export_shapefile", "export_table"],
+    "计划": ["plan_run", "cache", "resume"],
+}
+
+
+def _discovery_mode() -> str:
+    val = (os.environ.get("TRANSCAD_DISCOVERY") or "full").strip().lower()
+    return "search" if val in ("search", "discovery", "compact", "1", "true") else "full"
+
+
+def tool_search_tools(args: dict[str, Any]) -> dict[str, Any]:
+    raw_q = str(args.get("query") or "").strip()
+    limit = max(1, min(int(args.get("limit") or 10), len(TOOLS)))
+    tokens = [tok for tok in re.split(r"[\s,;/|]+", raw_q.lower()) if tok]
+    expanded: list[str] = list(tokens)
+    for tok in tokens:
+        for cn, syns in _SEARCH_SYNONYMS.items():
+            if cn in tok or tok in cn:
+                expanded.extend(syns)
+    scored: list[tuple[int, dict[str, Any]]] = []
+    for t in TOOLS:
+        name = t["name"].lower()
+        desc = t["description"].lower()
+        props = " ".join((t.get("inputSchema") or {}).get("properties", {}).keys()).lower()
+        if not expanded:
+            score = 1
+        else:
+            score = 0
+            for tok in expanded:
+                if tok == name or tok == name.removeprefix("tc_"):
+                    score += 20
+                elif tok in name:
+                    score += 8
+                if tok in props:
+                    score += 4
+                if tok in desc:
+                    score += 2
+        if score > 0:
+            scored.append((score, t))
+    scored.sort(key=lambda pair: (-pair[0], pair[1]["name"]))
+    hits = [
+        {
+            "name": t["name"],
+            "score": sc,
+            "summary": t["description"].split(".")[0].strip(),
+            "required": (t.get("inputSchema") or {}).get("required") or [],
+        }
+        for sc, t in scored[:limit]
+    ]
+    return {"ok": True, "query": raw_q, "total_catalog": len(TOOLS), "returned": len(hits), "tools": hits}
+
+
+def tool_describe_tool(args: dict[str, Any]) -> dict[str, Any]:
+    name = str(_require(args.get("name"), "name")).strip()
+    tool = TOOL_INDEX.get(name) or TOOL_INDEX.get("tc_" + name)
+    if tool is None:
+        return fail(GisdkError("tc_describe_tool", f"unknown tool: {name}", kind_override="missing_file"))
+    return {
+        "ok": True,
+        "name": tool["name"],
+        "description": tool["description"],
+        "inputSchema": tool["inputSchema"],
+    }
+
+
+def tool_call_tool(args: dict[str, Any]) -> dict[str, Any]:
+    name = str(_require(args.get("name"), "name")).strip()
+    inner_args = args.get("arguments") or {}
+    if not isinstance(inner_args, dict):
+        return fail(GisdkError("tc_call_tool", "arguments must be a JSON object", kind_override="wrong_argument_type"))
+    tool = TOOL_INDEX.get(name) or TOOL_INDEX.get("tc_" + name)
+    if tool is None:
+        return fail(GisdkError("tc_call_tool", f"unknown tool: {name}", kind_override="undefined_function"))
+    return tool["handler"](inner_args)
+
+
+DISCOVERY_META_TOOLS: list[dict[str, Any]] = [
+    {
+        "name": "tc_search_tools",
+        "description": "Search the 53-tool TransCAD catalog by English or Chinese keywords (e.g. 'open_map', 'ue', 'ffb', '矩阵', '出图') before calling tc_describe_tool / tc_call_tool.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": S("keywords to match tool names, parameters, or descriptions; omit to list top tools"),
+                "limit": {"type": "integer", "description": "max matches to return (default 10)"},
+            },
+            "additionalProperties": False,
+        },
+        "handler": tool_search_tools,
+    },
+    {
+        "name": "tc_describe_tool",
+        "description": "Return the full description and inputSchema of one tc_* tool by exact name.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"name": S("tool name, e.g. tc_open_map or tc_analysis")},
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "handler": tool_describe_tool,
+    },
+    {
+        "name": "tc_call_tool",
+        "description": "Invoke any of the 53 tc_* tools by name with its JSON arguments object.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": S("target tool name, e.g. tc_status"),
+                "arguments": O("arguments object matching tc_describe_tool's inputSchema"),
+            },
+            "required": ["name"],
+            "additionalProperties": False,
+        },
+        "handler": tool_call_tool,
+    },
+]
+
+DISCOVERY_TOOLS: list[dict[str, Any]] = DISCOVERY_META_TOOLS + [TOOL_INDEX["tc_plan_run"]]
+ALL_CALLABLE_INDEX: dict[str, dict[str, Any]] = {**TOOL_INDEX, **{t["name"]: t for t in DISCOVERY_META_TOOLS}}
+
 
 # ---------------------------------------------------------------------------
 # JSON-RPC over stdio
 # ---------------------------------------------------------------------------
 
 
+def _sanitize_json(value: Any) -> Any:
+    """Replace non-finite floats (NaN/Inf) with None so JSON-RPC never emits invalid JSON."""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {k: _sanitize_json(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_sanitize_json(v) for v in value]
+    return value
+
+
+def _strict_dumps(obj: Any, *, indent: int | None = None, sort_keys: bool = False) -> str:
+    return json.dumps(_sanitize_json(obj), ensure_ascii=False, allow_nan=False, indent=indent, sort_keys=sort_keys)
+
+
 def _write(message: dict[str, Any]) -> None:
-    data = json.dumps(message, ensure_ascii=False)
+    data = _strict_dumps(message)
     sys.stdout.write(data + "\n")
     sys.stdout.flush()
 
@@ -4527,12 +5094,13 @@ def handle(request: dict[str, Any]) -> None:
         _result(msg_id, {})
         return
     if method == "tools/list":
+        listed = DISCOVERY_TOOLS if _discovery_mode() == "search" else TOOLS
         _result(
             msg_id,
             {
                 "tools": [
                     {"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]}
-                    for t in TOOLS
+                    for t in listed
                 ]
             },
         )
@@ -4540,22 +5108,21 @@ def handle(request: dict[str, Any]) -> None:
     if method == "tools/call":
         name = params.get("name")
         arguments = params.get("arguments") or {}
-        tool = TOOL_INDEX.get(name)
+        tool = ALL_CALLABLE_INDEX.get(name)
         if tool is None:
             _error(msg_id, -32602, f"unknown tool: {name}")
             return
         try:
             payload = tool["handler"](arguments)
             ok = bool(payload.get("ok", True)) if isinstance(payload, dict) else True
-            text = json.dumps(payload, ensure_ascii=False, indent=2)
+            text = _strict_dumps(payload, indent=2)
         except GisdkError as exc:
             ok = False
-            text = json.dumps(fail(exc), ensure_ascii=False, indent=2)
+            text = _strict_dumps(fail(exc), indent=2)
         except Exception as exc:
             ok = False
-            text = json.dumps(
+            text = _strict_dumps(
                 {"ok": False, "error": {"message": f"{type(exc).__name__}: {exc}"}, "trace": traceback.format_exc(limit=3)},
-                ensure_ascii=False,
                 indent=2,
             )
         _result(msg_id, {"content": [{"type": "text", "text": text}], "isError": not ok})

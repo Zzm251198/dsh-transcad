@@ -113,6 +113,37 @@ def load_network(path):
         data = json.load(fh)
     if isinstance(data, dict) and data.get("type") in ("FeatureCollection", "Feature"):
         return geojson_links(data)
+    if isinstance(data, dict) and isinstance(data.get("records"), list):
+        # Output of analysis_shortest_path.py: "nodes" and "links" are integer counts,
+        # while per-link flow/capacity/VC (and geometry points) live in "records".
+        base_links = None
+        if data.get("network") and os.path.exists(str(data["network"])):
+            try:
+                base_links = load_network(str(data["network"]))
+            except Exception:
+                base_links = None
+        out = []
+        for idx, rec in enumerate(data["records"]):
+            pts = [[float(p[0]), float(p[1])] for p in (rec.get("points") or []) if len(p) >= 2]
+            base = base_links[idx] if (base_links and idx < len(base_links)) else {}
+            if len(pts) < 2 and base:
+                pts = base.get("points") or []
+            if len(pts) < 2:
+                continue
+            volume = float(prop_of(rec, "FLOW", "volume", "flow", default=0) or 0)
+            capacity = float(prop_of(rec, "CAP", "capacity", "cap", default=0) or 0)
+            vc_raw = prop_of(rec, "VC", "vc", default=None)
+            vc = float(vc_raw) if vc_raw is not None else ((volume / capacity) if capacity else 0.0)
+            out.append({
+                "points": pts,
+                "klass": str(prop_of(rec, "klass", "class", default=base.get("klass") or "Road")),
+                "lanes": float(prop_of(rec, "lanes", default=base.get("lanes") or 1) or 1),
+                "volume": volume,
+                "capacity": capacity,
+                "vc": vc,
+                "id": prop_of(rec, "ID", "id", default=idx + 1),
+            })
+        return out
     if "polylines" in data:
         return [{"points": [[float(x), float(y)] for x, y in line],
                  "klass": "Road", "volume": 0.0, "capacity": 0.0}

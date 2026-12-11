@@ -1,0 +1,28 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "dsh-transcad",
+  "displayName": "dsh-transcad",
+  "description": "Drive the installed TransCAD 6.0 desktop app through GISDK COM/macros, build TAZ and Frank-Wolfe UE assignments, export pixel-verified maps, and gate deliverables offline.",
+  "version": "0.28.0",
+  "homepage": "https://github.com/Zzm251198/dsh-transcad",
+  "repository": "https://github.com/Zzm251198/dsh-transcad",
+  "suggestedPrompts": [
+    "Check TransCAD status and inspect verified GISDK capabilities",
+    "Compose a new map from an existing .map and .dbd layer, frame it, and export a titled PNG",
+    "Run a Frank-Wolfe BPR UE traffic assignment and render a V/C thematic figure"
+  ],
+  "author": {
+    "name": "YG"
+  },
+  "license": "MIT",
+  "keywords": [
+    "transcad",
+    "gisdk",
+    "gis",
+    "traffic",
+    "taz",
+    "mcp",
+    "com",
+    "windows"
+  ]
+}

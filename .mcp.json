@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "transcad": {
+      "command": "node",
+      "args": [
+        "./bin/dsh-transcad.mjs",
+        "serve"
+      ],
+      "env": {
+        "TRANSCAD_HOST": "codex"
+      }
+    }
+  }
+}

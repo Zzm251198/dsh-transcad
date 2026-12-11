@@ -334,7 +334,11 @@ endMacro
 // order (so the point does not choose anything), while a radius a few miles wide
 // returns only the nodes around the point. Coordinates come from GetPoint on the node
 // layer, so nothing has to be guessed and the caller's points are honoured.
-Macro "tc_route_between" (mapname, layer, nodelayer, netfile)
+// x1/y1/x2/y2 are the caller's endpoints in map units. Macro arguments arrive as Reals
+// and Coord wants Integers, hence R2I. Before 0.27.1 this macro took only four
+// arguments and silently routed between the node layer's first and last node, so the
+// points the server passed in were dropped.
+Macro "tc_route_between" (mapname, layer, nodelayer, netfile, x1, y1, x2, y2)
 
     on Error goto failed
     SetLayer(layer)
@@ -342,9 +346,8 @@ Macro "tc_route_between" (mapname, layer, nodelayer, netfile)
     SetLayer(nodelayer)
     units = GetMapUnits("Plural")
     radius = R2I(5 * GetUnitSize("Miles", units))
-    nodes = LocateNearestRecords(Coord(0, 0), 1000000000, null)
-    pa = GetPoint(rh2id(nodes[1]))
-    pb = GetPoint(rh2id(nodes[nodes.length]))
+    pa = Coord(R2I(x1), R2I(y1))
+    pb = Coord(R2I(x2), R2I(y2))
     na = LocateNearestRecords(pa, radius, null)
     nb = LocateNearestRecords(pb, radius, null)
     node1 = rh2id(na[1])

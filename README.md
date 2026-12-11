@@ -1,25 +1,41 @@
 # dsh-transcad
 
-> 把 TransCAD 接进 DeepSeek Harness：交代一句要做的图，它按步骤打开地图、叠加图层、取景、画线、跑分析、导出成图，并在每一步之后检查产物里是否真的有东西。
+> **跨宿主（dsh · Antigravity · Codex · 任意 MCP 客户端）的 TransCAD 6.0 自动化建模、制图与离线交付验收插件。**
+> 交代一句研究区域或建模目标，插件即可串联「地名/影像配准 → 路网与真实街区 TAZ → Frank-Wolfe BPR 用户均衡（UE）分配 → TransCAD COM/宏组合制图 → 像素级差分校验 → 离线三态交付门禁（`0 pass / 1 fail / 2 unknown`）」。
 
-TransCAD 是交通规划领域常用的桌面软件，功能完整，但操作几乎都依赖鼠标点击，很难接入自动化流程。这个插件把它的自动化接口接到 dsh 上：会话中多出一个 `transcad` MCP 服务，58 个 `tc_*` 工具覆盖从打开地图到导出成图的各环节。
+## 项目简介
 
-实现上不使用录屏与模拟点击。TransCAD 的自动化服务器对外只提供一个迟到绑定入口 `Function(名称, …参数)`，插件据此按名字调用 GISDK 函数，参数个数从引擎返回的报错文本反推（例如 `Expected 2 to 4, found 0.`）。调用过程可复现，出错时能定位到具体函数与实际发出的参数。
+TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常操作高度依赖鼠标交互，且其 6.0 版本 COM 自动化接口仅开放迟到绑定入口 `Function(名称, ...参数)`。`dsh-transcad` 不使用 fragile 的模拟点击，而是以 **COM 迟到绑定 + `rscc` 动态编译 GISDK 宏 + 弹窗看门狗 + 外部几何/UE 求解管线** 构成完整闭环：
 
-**当前状态**：53 个工具；92 个 GISDK 函数已分级（ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10）；12 条历史缺陷回归 12/12。可用与不可用的逐条说明见 [docs/STATUS.md](docs/STATUS.md)。
+- **53 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `37,841 B` 降至 `2,563 B`（常驻上下文体积压缩 **93.2%**），通过 `tc_search_tools`（支持中英文同义词）/ `tc_describe_tool` / `tc_call_tool` + `tc_plan_run` 按需调用。
+- **92 个 GISDK 函数实机分级与 64 个编译宏**：`ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10`；新增 COM `OpenTable("FFB")` + `ExportView("CSV")` 直出整表（`tc_export_table(kind="ffb")`），并自动校验无 `>1e15` 错位垃圾值。
+- **交通建模与空间闭环**：支持免密钥地名解析（WGS-84 / GCJ-02 / BD-09）、高德/OSM 瓦片拼接与用户图配准、栅格提中心线、按真实闭合街区切分 TAZ（鞋带公式面积 + 原子暂存写 `.shp/.shx/.dbf/.cpg`）、**全有全无（AON）与 Frank-Wolfe BPR 用户均衡（UE）分配**（黄金分割线搜索 + Relative Gap 收敛报告）及 V/C 分级专题图合成。
+- **过程像素校验 + 断点续跑 + 离线三态交付门禁**：
+  - `tc_plan_run` 支持 `$map`/`$layer`/`$artifact` 引用、像素差分 `changed` 契约、SHA-256 递归输入指纹缓存与损坏 checkpoint 自动隔离。
+  - `dsh-transcad deliver <目录> --require map,png,shp,csv,analysis` 不启动 TransCAD 纯离线核查落盘产物，输出带每文件 SHA-256 的 `delivery.json`，严格区分 **`0` pass / `1` fail / `2` unknown(blocked)**。
+- **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
+
+**实机验收状态（v0.28.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、8/8 跨工具联动链通过、9/9 离线单测通过。详细验收数据与 14 条 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
-lib/index.js      cordis 插件：探测注册表，注册一行 stdio MCP 服务
-lib/paths.mjs     路径与解释器解析（~/.dsh/transcad.json，pywin32 探测）
-lib/probe.py      仅读注册表识别 TransCAD / TransCAD.AutomationServer
-server/server.py  MCP 服务端：COM 之上的 GISDK 调用、图像校验、计划执行器
-bin/dsh-transcad.mjs  doctor / probe / serve / plan / install / config
-skills/transcad-automation/SKILL.md  代理如何组织并校验绘图步骤
+.antigravity-plugin/  Antigravity 插件清单 + mcp_config.json + hooks.json
+.codex-plugin/        Codex 插件清单 + .mcp.json
+cordis.patch.yml      dsh Cordis bundle 注册补丁
+lib/index.js          Cordis 插件：探测注册表，注册 stdio MCP 服务
+lib/paths.mjs         路径与 Python 解释器解析（~/.dsh/transcad.json）
+lib/probe.py          纯读注册表识别 TransCAD COM + Windows UAC 权限上下文
+lib/deliver.py        离线三态交付门禁（0 pass / 1 fail / 2 unknown + SHA-256）
+gisdk/tc_lib.rsc      64 个 GISDK 宏库（rscc.exe 动态编译）
+server/server.py      MCP 服务端（53 工具 / 4 入口 Discovery / 严 JSON / 计划缓存 / 看门狗）
+scripts/              14 个几何/瓦片/提线/TAZ/Frank-Wolfe UE/专题图/原子暂存脚本
+bin/dsh-transcad.mjs  doctor / probe / serve / deliver / plan / install / config
+skills/transcad-automation/SKILL.md  Agent 制图与核验 SOP 技能
+test/                 离线契约单测（npm test）与双模式协议握手脚本
 ```
 
-English: a DeepSeek Harness plugin that drives the installed TransCAD desktop application through GISDK — one stdio MCP server (58 `tc_*` tools), one cordis bundle, and a skill that turns a task instruction into ordered, verified drawing steps.
+English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 53 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 93.2%), Frank-Wolfe BPR UE traffic assignment, native FFB CSV export, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).
 
-想直接看能力边界与验收方式，从 [docs/STATUS.md](docs/STATUS.md) 开始：哪些今天可用、哪些走不通（附证明它的引擎原句）、出问题时的恢复顺序，以及复验全部结论的命令。
+想直接看能力边界与验收方式，从 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md) 与 [docs/STATUS.md](docs/STATUS.md) 开始。
 
 ## 设计取舍 Design notes
 
@@ -56,7 +72,7 @@ and put this package at `~/.dsh/profiles/<name>/node_modules/dsh-transcad` — a
 cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-transcad" "<this package>"
 ```
 
-Restart dsh: the session gains a `transcad` MCP server and its fifty-eight `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
+Restart dsh: the session gains a `transcad` MCP server and its fifty-three `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
 
 The skill is discovered the same way `dsh-sw-cad`'s two skills are: `skills/<name>/SKILL.md` inside the package. Discovery happens at dsh start, so a package installed into a live profile adds its MCP tools immediately but its skill only after the next start.
 
@@ -312,4 +328,4 @@ outline for a visual check. Line and point records have no equivalent generic re
 build - use `tc_export_shapefile(..., rewrite=true)` for those.
 
 `tc_functions()` reports the measured state of every GISDK name the plugin knows
-(48 ready / 11 macro-only / 15 blocked / 8 untested / 10 undefined of 92).
+(50 ready / 10 macro-only / 20 blocked / 2 untested / 10 undefined of 92).

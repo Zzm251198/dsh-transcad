@@ -5,9 +5,12 @@ import os
 import subprocess
 import sys
 
-SERVER = r"C:\Users\ZZ\Desktop\插件\dsh-transcad\server\server.py"
-PY = r"C:\Users\ZZ\cad-agents\venv-autocad\Scripts\python.exe"
-DATA = r"C:\Users\ZZ\Desktop\插件\_sandbox\transcad-data"
+_HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER = os.path.join(_HERE, "server.py")
+PY = sys.executable
+DATA = os.environ.get("TRANSCAD_TEST_DATA") or os.path.normpath(
+    os.path.join(_HERE, "..", "..", "_sandbox", "transcad-data")
+)
 OUT = os.path.join(DATA, "_out")
 
 

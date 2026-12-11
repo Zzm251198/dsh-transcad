@@ -1,7 +1,12 @@
 {
   "name": "dsh-transcad",
-  "version": "0.27.0",
-  "description": "Drives the installed TransCAD desktop app from DeepSeek Harness: one MCP server (GISDK over COM AutomationServer) plus a drawing-step execution skill with image-level verification.",
+  "version": "0.28.0",
+  "description": "Cross-host (dsh / Antigravity / Codex / MCP) automation plugin for TransCAD 6.0: GISDK COM + macro driver (53 tools, optional 4-tool Discovery mode), Frank-Wolfe BPR UE assignment, FFB CSV export, pixel-verified plan runner with SHA-256 caching, and an offline 3-state delivery gate.",
+  "homepage": "https://github.com/Zzm251198/dsh-transcad",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Zzm251198/dsh-transcad.git"
+  },
   "type": "module",
   "license": "MIT",
   "author": "YG",
@@ -29,14 +34,31 @@
     "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.1 <0.3.0-0"
   },
   "files": [
+    ".antigravity-plugin/",
+    ".codex-plugin/",
+    ".mcp.json",
+    "mcp_config.json",
+    "hooks.json",
     "bin/",
     "lib/",
     "server/",
     "scripts/",
     "skills/",
+    "gisdk/tc_lib.rsc",
+    "docs/coverage.json",
     "cordis.patch.yml",
-    "README.md"
+    "README.md",
+    "!**/__pycache__",
+    "!**/*.pyc",
+    "!**/*.pyo"
   ],
+  "scripts": {
+    "check": "node bin/dsh-transcad.mjs doctor",
+    "test": "node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs",
+    "test:serve": "node test/serve-handshake.mjs full && node test/serve-handshake.mjs search",
+    "deliver": "node bin/dsh-transcad.mjs deliver",
+    "prepublishOnly": "npm test"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
