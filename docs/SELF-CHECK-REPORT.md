@@ -1,16 +1,15 @@
 # `dsh-transcad` 全量功能自检与 Bug 台账报告（终版）
 
-- **自检日期**：2026-12-11
-- **目标版本**：`dsh-transcad 0.28.0`（基于 `0.27.0` 完成 P0/P1/P2 分层清理 + 6 项 `atsv-traffic-course-design` 借鉴能力 + 5 项 `dsh-sw-cad` 借鉴能力）
+- **自检日期**：2026-12-14（续检更新）
+- **目标版本**：`dsh-transcad 0.29.0`（在 `0.28.0` 基础上完成分层 TAZ 切分与合规质心/连杆/外部小区、TAZ ↔ OD(`.csv`/`.mtx`) ↔ Fratar ↔ 分等级 BPR UE 联合管线与异常诊断、以及 `merge`/`split`/`rewire_connector` 交互式微调原语升级）
 - **实测环境**：Windows (`win32`) · TransCAD 6.0 (build 6030, `TransCAD.AutomationServer`) · Python 3.11.9 (`pywin32` + `Pillow` + `numpy`) · Node 22
 - **总览结论**：
   - **实机 MCP 工具覆盖**：**53 / 53**（`missing: []`），全量通过（`Bugs found: 0`，exit `0`）
-  - **跨工具联动链**：**8 / 8** 全部通过
-  - **离线契约单测 (`npm test`)**：**9 / 9** 全部通过（`2.66 s`）
-  - **双模式协议握手 (`serve-handshake`)**：`full` 53 工具 `37,841 B` / `search` 4 元工具 `2,563 B`（压缩 **93.2%**）
+  - **跨工具联动链**：**9 / 9** 全部通过（含 `v0.29.0` 新增 Chain 9：分层 TAZ → TransCAD 实机导入渲染 → 原生 `.mtx` 桥接 + Fratar + 分等级 BPR UE + 诊断 → `rewire_connector` / `split` 重导 + V/C 专题图）
+  - **离线契约单测 (`npm test`)**：**11 / 11** 全部通过（`2.35 s`）
+  - **双模式协议握手 (`serve-handshake`)**：`full` 53 工具 `41,436 B` / `search` 4 元工具 `2,563 B`（压缩 **93.8%**）
   - **Antigravity 静默预检钩子**：`{"injectSteps":[]}`（exit `0`）
-  - **打包演练 (`npm pack --dry-run`)**：`33` 文件，`159.5 kB`，零 `__pycache__`/`.pyc`
-  - **累计捕获并记录 Bug**：**14 条**（13 条已修复并通过复测 + 1 条引擎特性记录）
+  - **累计捕获并记录 Bug**：**16 条**（15 条已修复并通过复测 + 1 条引擎特性记录）
 
 ---
 
@@ -37,6 +36,14 @@
 | B4 | 离线零依赖测试套件 + 协议握手脚本 + GitHub Actions CI | `test/hosts-and-pack.test.mjs`、`test/deliver.test.mjs`、`test/discovery-and-scripts.test.mjs`、`test/serve-handshake.mjs`、`.github/workflows/check.yml`、`package.json` | `npm test` **9/9 PASS**（`2.66 s`）；`serve-handshake` 双模式全过；`npm pack --dry-run` `33` 文件干净无 `.pyc` |
 | B5 | Windows COM 权限完整性级别诊断（`IsUserAnAdmin` + `tc_status` / `doctor` / `SKILL.md`） | `lib/probe.py`、`server/server.py`、`bin/dsh-transcad.mjs`、`skills/transcad-automation/SKILL.md` | `tc_status.privilege` 与 `doctor` 实报 `user=ZZ, elevated=False`，连接失败时自动附 UAC 完整性级别核对提示 |
 
+### C. `v0.29.0` 交通建模闭环专项升级（3 大支柱）
+
+| # | 升级项 | 落地文件 | 实机验证结果（TransCAD 6.0 build 6030） |
+| --- | --- | --- | --- |
+| C1 | 分层 TAZ 切分（`boundary_classes`/`min_area_km2`/`max_area_km2`）+ 极点内点/POI 质心 + 合规 `k=1..4` 中段连杆 + External TAZ | `scripts/make_taz.py`、`server/server.py` (`tool_make_taz`) | 实测 `NESOUTH.MAP` 区域分层构面生成 8 小区（4 内 + 4 外）、12 连杆（`avoided_fallback=0`）；L 形凹多边形 + POI 偏移实测内距 `signed_dist=0.001464 > 0`；导入 TransCAD `zone_records=8, conn_records=10, rendering=ok` |
+| C2 | TAZ ↔ OD（`.csv`/`.json`/原生 `.mtx` 自动桥接）↔ Fratar ↔ 分等级 BPR UE 联合管线 + `diagnostics` | `scripts/analysis_shortest_path.py`、`server/server.py` (`tool_analysis`) | 实测 `tc_matrix_create` 创建 `od_demand.mtx` → `tc_analysis(taz, od=*.mtx, fratar_targets, method="ue")`：`od_source_mtx='od_demand.mtx'`, `fratar_ok=True`, `assigned_trips=4300.0`, `disconnected=0`, 检出 `vc_hotspots=8` / `overloaded_conns=8` / `max_vc=2.029`；分等级 BPR 精确命中 4 级参数 |
+| C3 | 交互式增量编辑原语（`edit="merge" | "split" | "rewire_connector"`） | `scripts/make_taz.py`、`server/server.py` (`tool_make_taz`)、`skills/transcad-automation/SKILL.md` | 实测 `rewire_connector(k=3)` + `split` 将 8 小区增至 9 小区，重导 TransCAD `reimported_records=9, rendering=ok`，并同步输出 V/C 专题图（250 色） |
+
 ---
 
 ## 二、测试与自检遇到的全部 Bug 逐条台账（14 条）
@@ -57,10 +64,12 @@
 | **BUG-12** | **P1（全量自检新捕获）** | `tc_export_table(kind="layer")` | 省略 `x`/`y` 导出图层报 `macro returned no rows` | 缺省传 `Coord(0, 0)` 给 `tc_layer_values`，偏离当前图层范围 | 未传 `x`/`y` 时改调 `tc_layer_rows(layer, limit)` | 复测导出 `County` 5 行耗时 `11 ms`，`ok=true` |
 | **BUG-13** | **P0（握手测试新捕获）** | `bin/dsh-transcad.mjs::serve()` | 所有经 `dsh-transcad serve` 启动的 MCP 握手全部 25s 超时（包括 Antigravity/Codex 配置） | 原版 `serve()` 仅 `spawn(...)` 未返回 `Promise`，主入口 `await handler()` 立即返回并 `process.exit(0)` | `serve()` 返回等待子进程 `exit` 的 `Promise` 并转发 `SIGINT`/`SIGTERM`、注入 `TRANSCAD_WORKDIR`/`TRANSCAD_JOURNAL_DIR` | `serve-handshake` (`full`+`search`) 与 `npm test` 9/9 瞬时通过 |
 | **BUG-14** | **P2（引擎退出特性）** | `tcw.exe` COM 卸载耗时 | 持有 COM 连接的 `serve` 进程在 `stdin` 关闭后耗时 **11–21 s** 才退出（若宿主退出等待 <15s 会误判超时） | 取证证实无 COM 时 `serve` **0.02 s** 退出；有 COM 时 `CoUninitialize()` 触发 `tcw.exe` 清理隐藏实例需 11–21 s（与 `tc_reset` 20.5 s 吻合） | 保留优雅释放不强杀 `tcw.exe`（避免误杀他会话）；自检脚本退出等待放宽至 40 s，并在报告中显式建档 | 最终全量自检 exit `0` 干净退出 |
+| **BUG-15** | **P1（v0.29.0 验收捕获）** | `scripts/make_taz.py` | 凹 L 形多边形 POI 加权偏移被夹紧在凹角顶点 `(0.01, 0.01)` 边线上；且 `roads_data` 未保留 `capacity`/`speed` | 二分夹紧判据 `> 1e-8` 贴边，且 `emit_taz_bundle` 省略了路网能力字段 | 夹紧保留 ≥25% 极点净距，且 `roads_data` 完整透传 `capacity`/`speed`/`one_way` | L 形凹多边形实测 `(0.00896, 0.00896)`（`signed_dist=0.001464`）；省略 `--network` 直读 `taz.json` 通行能力无损 |
+| **BUG-16** | **P1（v0.29.0 验收捕获）** | `scripts/analysis_shortest_path.py` (`balance_od_fratar`) | 含整行/整列全零的稀疏 OD（如新拆分小区）经 Fratar 迭代 200–5000 轮仍难收敛（`max_residual=0.063`） | 仅加全局 `epsilon=1e-6` 时零行与非零格量级差 `9e8`，且先补行后判列导致空列漏检 | 变更矩阵前同步识别空行与空列，按目标吸引/发生量比例播种并写入 `empty_rows_seeded`/`empty_cols_seeded` 审计 | `npm test` 第 11 项 `fratar_only` 稀疏矩阵瞬时收敛（`ok=true`） |
 
 ---
 
-## 三、8 条跨工具联动链实测结果
+## 三、9 条跨工具联动链实测结果
 
 | 联动链 | 串联链路 | 结果 | 关键实测证据 |
 | --- | --- | --- | --- |
@@ -72,6 +81,7 @@
 | **Chain 6：`tc_plan_run` 缓存续跑 + 损坏 checkpoint 隔离** | `plan_run(cold) → plan_run(cached) → 破坏 checkpoint → plan_run(quarantine)` | **PASS** | 冷跑 `616 ms` → 缓存命中 `3 ms` → 损坏文件自动隔离为 `.corrupt.*.bak` 并自愈重建 |
 | **Chain 7：Discovery 精简模式实机 COM 链路** | `node bin/dsh-transcad.mjs serve` (`TRANSCAD_DISCOVERY=search`) → `tools/list` → `tc_search_tools("出图")` → `tc_describe_tool("tc_status")` → `tc_call_tool("tc_status")` | **PASS** | `entry_tools=4` (`2,563 B`), `connected=True`, `discovery_mode="search"`, `elevated=False` |
 | **Chain 8：TransCAD 实机产物 → `deliver` 离线三态门禁** | 实机产物（`.map`/`.png`/`.shp`/`.csv`/`ue.json`）→ `dsh-transcad deliver --require map,png,shp,csv,analysis`（正常 + 模拟缺 Pillow） | **PASS** | 正常 `rc=0, verdict=pass, files=5`（全带 SHA-256）；缺 Pillow `rc=2, verdict=unknown` |
+| **Chain 9：分层 TAZ → 原生 `.mtx` 桥接 Fratar+分等级 BPR UE → 诊断反调微调 → 重导渲染** | `make_taz(boundary_classes+poi+k=2+external) → import_shapefile+add_layer(NESOUTH) → matrix_create(.mtx) → analysis(taz+od=.mtx+fratar+ue) → make_taz(edit=rewire/split) → re-import → style_overlay(vc)` | **PASS** | 8 小区导入渲染 `144,802 B`（1,922 色）；`.mtx` 桥接 + Fratar + UE 分配 `4,300` 次、零未连通；`rewire`+`split` 后 9 小区重导成功 + V/C 图 250 色 |
 
 ---
 

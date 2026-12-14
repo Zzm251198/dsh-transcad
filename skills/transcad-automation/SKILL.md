@@ -98,13 +98,31 @@ tc_make_taz(geo=瓦片.json, roads=draw/roads.json, rows=4, cols=4, out=draw/taz
 #   每个面一片小区，质心取包围盒中心，面积按局部米制投影 + 鞋带公式算（实测 4 个 0.772 km² 象限）
 #   分区面一律按 ESRI 方向写出（外环顺时针、洞逆时针），导入后记录数应与 zones 相等：
 #   实测 4×4 网格 = 16 条、导入日志无 inside-out。想让面之间留缝再传 gap=0.006（占格边长比例）。
-tc_make_taz(from_roads=net.geojson, out=taz/blocks.shp)
-#   小区按**真实线网结构**切：路网当平面图，每个有界面（街区）一个小区，
-#   边界就是路段本身（不等距、带弯曲 via 都行），质心是面积加权中心、必在块内，
-#   连杆接到最近路网顶点。实测 4×4 规则网 → 9 小区；不规则弯曲网 → 9 小区、质心全在块内。
-#   不要在真实作业里用规则网格糊过去——网格只是没有路网数据时的占位。
+tc_make_taz(
+  from_roads=net.geojson,
+  boundary_classes="Expressway,Arterial,Water,Rail",  # 仅按高层级骨架/水系/铁路构面，支路留在小区内部
+  min_area_km2=0.5, max_area_km2=4.0,                  # 碎面自动合并 + 超大面按内部路/正交细分
+  poi_weights=poi.json,                                # 极点内点（Pole of Inaccessibility）+ POI 加权偏移，保证 100% 落于多边形内部
+  connectors_k=2, avoid_classes="Expressway",          # k=1..4 合规连杆，避开快速路与交叉口端点（中段接入）
+  external_taz=true,                                   # 边界出入口自动生成外部小区（IS_EXT=1）
+  out=taz/blocks.shp
+)
+#   生成 <stem>_zones/_centroids/_connectors/_roads.shp 与可编辑状态文件 <stem>.json
+#   增量微调原语（复现真人迭代画小区）：
+tc_make_taz(edit="merge", taz_json=taz/blocks.json, zone_ids=[1, 2])
+tc_make_taz(edit="split", taz_json=taz/blocks.json, zone_id=1, split_line="114.21,22.71;114.25,22.71")
+tc_make_taz(edit="rewire_connector", taz_json=taz/blocks.json, zone_id=1, connectors_k=3)  # 或指定 target_link / target_point
 tc_draw_features(source=用户.geojson, map="$map", layer_prefix="Study ")
-tc_analysis(network=draw/roads.json, auto_od=10, geo=瓦片.json, base=瓦片.png, out=draw/a.json)
+#   TAZ ↔ OD ↔ Fratar ↔ 分等级 BPR UE 联合管线（支持 .csv 方阵/长表、.json、原生 .mtx）：
+tc_analysis(
+  network=draw/roads.json, taz=taz/blocks.json, od=od/demand.mtx,  # .mtx 自动经 tc_export_table(kind="matrix") 桥接
+  method="ue",
+  fratar_targets={"productions": {...}, "attractions": {...}},     # 可选 Fratar 平衡前置（only_balance=true 可独立执行）
+  bpr_params={"expressway": [0.15, 4.0], "arterial": [0.20, 4.0], "collector": [0.25, 3.5], "local": [0.30, 3.0]},
+  out=draw/a.json
+)
+#   返回 diagnostics（vc_hotspots V/C>1.5、overloaded_connectors、disconnected_od_pairs、recommended_actions）
+#   → Agent 可据此调用 tc_make_taz(edit="rewire_connector"|"split"|"merge") 反调小区/连杆再重跑 UE！
 ```
 
 配准两条路：知道图的四至就传 `bounds`；只知道两个地物的坐标就传两个控制点，脚本用最小二乘拟合并回报 `residual_degrees`（正北朝上是前提，图被旋转/倾斜时残差会变大而不是悄悄歪掉）。实测两点拟合残差 `1.4e-14` 度，`degrees_per_pixel` 与原拼图完全一致。

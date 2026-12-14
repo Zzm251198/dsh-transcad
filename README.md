@@ -7,15 +7,16 @@
 
 TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常操作高度依赖鼠标交互，且其 6.0 版本 COM 自动化接口仅开放迟到绑定入口 `Function(名称, ...参数)`。`dsh-transcad` 不使用 fragile 的模拟点击，而是以 **COM 迟到绑定 + `rscc` 动态编译 GISDK 宏 + 弹窗看门狗 + 外部几何/UE 求解管线** 构成完整闭环：
 
-- **53 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `37,841 B` 降至 `2,563 B`（常驻上下文体积压缩 **93.2%**），通过 `tc_search_tools`（支持中英文同义词）/ `tc_describe_tool` / `tc_call_tool` + `tc_plan_run` 按需调用。
+- **53 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `41,436 B` 降至 `2,563 B`（常驻上下文体积压缩 **93.8%**），通过 `tc_search_tools`（支持中英文同义词）/ `tc_describe_tool` / `tc_call_tool` + `tc_plan_run` 按需调用。
 - **92 个 GISDK 函数实机分级与 64 个编译宏**：`ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10`；新增 COM `OpenTable("FFB")` + `ExportView("CSV")` 直出整表（`tc_export_table(kind="ffb")`），并自动校验无 `>1e15` 错位垃圾值。
-- **交通建模与空间闭环**：支持免密钥地名解析（WGS-84 / GCJ-02 / BD-09）、高德/OSM 瓦片拼接与用户图配准、栅格提中心线、按真实闭合街区切分 TAZ（鞋带公式面积 + 原子暂存写 `.shp/.shx/.dbf/.cpg`）、**全有全无（AON）与 Frank-Wolfe BPR 用户均衡（UE）分配**（黄金分割线搜索 + Relative Gap 收敛报告）及 V/C 分级专题图合成。
+- **分层 TAZ 划分 + 交互式微调原语**：支持 `--boundary-classes`（仅用快速路/主干道/水系/铁路构面，支路留小区内部）、碎面自动合并（`min_area_km2`）、超大面按内部路/正交细分（`max_area_km2`）、**极点内点（Pole of Inaccessibility）+ POI 加权质心**（保证 100% 落于凹多边形内部）、`k=1..4` 合规中段连杆（避开高速/快速路与交叉口端点）、边界出入口自动生成外部小区（`external_taz`），以及 **`merge` / `split` / `rewire_connector`** 增量编辑原语。
+- **TAZ ↔ OD ↔ Fratar ↔ 分等级 BPR UE 联合管线**：将连杆作为带虚拟阻抗的有向边并入分配图（禁止质心过境穿行），支持 `zone_id` 形式 OD 表（`.csv` 方阵/长表、`.json` 及自动桥接原生 TransCAD `.mtx`）、内置 **Fratar 双约束平衡**（前置或 `only_balance` 独立模式）、**分道路等级 BPR 参数表**（快速路/主干道/次干道/支路/连杆）与结构化 **异常诊断 `diagnostics`**（`V/C > 1.5` 热点、连杆过载、未连通 OD 对与可执行的 `merge/split/rewire_connector` 反调建议）。
 - **过程像素校验 + 断点续跑 + 离线三态交付门禁**：
   - `tc_plan_run` 支持 `$map`/`$layer`/`$artifact` 引用、像素差分 `changed` 契约、SHA-256 递归输入指纹缓存与损坏 checkpoint 自动隔离。
   - `dsh-transcad deliver <目录> --require map,png,shp,csv,analysis` 不启动 TransCAD 纯离线核查落盘产物，输出带每文件 SHA-256 的 `delivery.json`，严格区分 **`0` pass / `1` fail / `2` unknown(blocked)**。
 - **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
 
-**实机验收状态（v0.28.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、8/8 跨工具联动链通过、9/9 离线单测通过。详细验收数据与 14 条 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
+**实机验收状态（v0.29.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、9/9 跨工具联动链通过、11/11 离线单测通过。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 .antigravity-plugin/  Antigravity 插件清单 + mcp_config.json + hooks.json
@@ -33,7 +34,7 @@ skills/transcad-automation/SKILL.md  Agent 制图与核验 SOP 技能
 test/                 离线契约单测（npm test）与双模式协议握手脚本
 ```
 
-English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 53 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 93.2%), Frank-Wolfe BPR UE traffic assignment, native FFB CSV export, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).
+English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 53 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 93.8%), hierarchical TAZ cutting & interactive edits (`merge`/`split`/`rewire_connector`), unified TAZ–OD(`.csv`/`.mtx`)–Fratar–class-BPR Frank-Wolfe UE assignment with anomaly diagnostics, native FFB CSV export, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).
 
 想直接看能力边界与验收方式，从 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md) 与 [docs/STATUS.md](docs/STATUS.md) 开始。
 

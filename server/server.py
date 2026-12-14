@@ -41,7 +41,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.28.0"
+VERSION = "0.29.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -1915,48 +1915,110 @@ def tool_place_resolve(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
-    """Cut traffic analysis zones over an extent, with centroids and centroid connectors.
+    """Cut hierarchical traffic analysis zones, interior centroids, compliant connectors, or run incremental edits.
 
-    Zones are a rectangular grid by default; supply --geo from a mosaic so the grid inherits the
-    same bounds as the imagery and the traced network. Connectors are drawn from each centroid to
-    the nearest vertex of the road network, which is what makes the zones usable for assignment.
+    Supports:
+    - Hierarchical block cutting via from_roads + boundary_classes (leaving minor roads inside zones),
+      sliver auto-merge (min_area_km2), and oversized zone subdivision (max_area_km2).
+    - Pole of Inaccessibility interior centroids with optional POI/building density weighting (poi_weights).
+    - Compliant mid-link centroid connectors (connectors_k=1..4, avoid_classes) and perimeter External TAZs.
+    - Incremental human-like edit primitives: edit='merge' | 'split' | 'rewire_connector' on <stem>.json.
     """
     argv: list[str] = []
-    zones_path = None
-    from_roads = None
-    if args.get("from_roads"):
-        from_roads, _ = resolve_path(str(args["from_roads"]), kind="in")
-        if not os.path.exists(from_roads):
-            return fail({"kind": "missing_file",
-                         "message": f"road network not found: {from_roads}"})
-        argv += ["--from-roads", from_roads]
-    if args.get("zones"):
-        zones_path, _ = resolve_path(str(args["zones"]), kind="in")
-        if not os.path.exists(zones_path):
-            return fail({"kind": "missing_file", "message": f"zone polygons not found: {zones_path}"})
-        argv += ["--zones", zones_path]
-    if args.get("geo"):
-        geo, _ = resolve_path(str(args["geo"]), kind="in")
-        if not os.path.exists(geo):
-            return {"ok": False, "kind": "missing_file", "message": f"mosaic JSON not found: {geo}"}
-        argv += ["--geo", geo]
-    elif args.get("bbox"):
-        argv += [f"--bbox={args['bbox']}"]
-    elif not zones_path and not from_roads:
-        return {"ok": False, "kind": "missing_required_argument",
-                "message": "give from_roads (one zone per enclosed block), zones (GeoJSON "
-                           "polygons), geo (mosaic JSON) or bbox 'west,south,east,north'"}
-    out, out_info = resolve_path(str(args.get("out") or "taz/taz.shp"), kind="out")
-    argv += ["--out", out, "--rows", str(int(args.get("rows", 4))), "--cols", str(int(args.get("cols", 4)))]
-    if args.get("gap") is not None:
-        # Measured on build 6030: ImportShapefile dissolves grid cells that share an edge,
-        # so a gapless 4x4 grid arrives in TransCAD as 12 records with renumbered IDs.
-        argv += ["--gap", str(float(args["gap"]))]
+    edit_action = str(args.get("edit") or "").strip().lower()
+
+    if edit_action:
+        if edit_action not in ("merge", "split", "rewire_connector"):
+            return {"ok": False, "kind": "wrong_argument_type",
+                    "message": f"edit must be merge, split, or rewire_connector; got {edit_action!r}"}
+        raw_taz = _require(args.get("taz_json"), "taz_json")
+        taz_json, taz_info = resolve_path(str(raw_taz), kind="in")
+        if not os.path.exists(taz_json):
+            return {"ok": False, "kind": "missing_file",
+                    "message": f"TAZ state JSON not found: {taz_json}", "path_info": taz_info}
+        argv += ["--edit", edit_action, "--taz-json", taz_json]
+        default_out = os.path.splitext(taz_json)[0] + ".shp"
+        out, out_info = resolve_path(str(args.get("out") or default_out), kind="out")
+        argv += ["--out", out]
+        if args.get("zone_ids") is not None:
+            zids = args["zone_ids"]
+            zids_str = ",".join(str(z) for z in zids) if isinstance(zids, (list, tuple)) else str(zids)
+            argv += ["--zone-ids", zids_str]
+        if args.get("zone_id") is not None:
+            argv += ["--zone-id", str(int(args["zone_id"]))]
+        if args.get("split_line") is not None:
+            sl = args["split_line"]
+            if isinstance(sl, (list, tuple)):
+                sl_str = ";".join(f"{p[0]},{p[1]}" for p in sl)
+            else:
+                sl_str = str(sl)
+            argv += [f"--split-line={sl_str}"]
+        if args.get("target_point") is not None:
+            tp = args["target_point"]
+            tp_str = f"{tp[0]},{tp[1]}" if isinstance(tp, (list, tuple)) else str(tp)
+            argv += [f"--target-point={tp_str}"]
+        if args.get("target_link") is not None:
+            argv += ["--target-link", str(args["target_link"])]
+    else:
+        zones_path = None
+        from_roads = None
+        if args.get("from_roads"):
+            from_roads, _ = resolve_path(str(args["from_roads"]), kind="in")
+            if not os.path.exists(from_roads):
+                return fail({"kind": "missing_file",
+                             "message": f"road network not found: {from_roads}"})
+            argv += ["--from-roads", from_roads]
+        if args.get("zones"):
+            zones_path, _ = resolve_path(str(args["zones"]), kind="in")
+            if not os.path.exists(zones_path):
+                return fail({"kind": "missing_file", "message": f"zone polygons not found: {zones_path}"})
+            argv += ["--zones", zones_path]
+        if args.get("geo"):
+            geo, _ = resolve_path(str(args["geo"]), kind="in")
+            if not os.path.exists(geo):
+                return {"ok": False, "kind": "missing_file", "message": f"mosaic JSON not found: {geo}"}
+            argv += ["--geo", geo]
+        elif args.get("bbox"):
+            argv += [f"--bbox={args['bbox']}"]
+        elif not zones_path and not from_roads:
+            return {"ok": False, "kind": "missing_required_argument",
+                    "message": "give from_roads (one zone per enclosed block), zones (GeoJSON "
+                               "polygons), geo (mosaic JSON), bbox 'west,south,east,north', or edit + taz_json"}
+        out, out_info = resolve_path(str(args.get("out") or "taz/taz.shp"), kind="out")
+        argv += ["--out", out, "--rows", str(int(args.get("rows", 4))), "--cols", str(int(args.get("cols", 4)))]
+        if args.get("gap") is not None:
+            argv += ["--gap", str(float(args["gap"]))]
+
+    # Shared options for both creation and incremental edit
     if args.get("roads"):
         roads, _ = resolve_path(str(args["roads"]), kind="in")
         if not os.path.exists(roads):
             return {"ok": False, "kind": "missing_file", "message": f"road network not found: {roads}"}
         argv += ["--roads", roads]
+    if args.get("boundary_classes") is not None:
+        bc = args["boundary_classes"]
+        bc_str = ",".join(str(c) for c in bc) if isinstance(bc, (list, tuple)) else str(bc)
+        if bc_str.strip():
+            argv += ["--boundary-classes", bc_str]
+    if args.get("min_area_km2") is not None:
+        argv += ["--min-area-km2", str(float(args["min_area_km2"]))]
+    if args.get("max_area_km2") is not None:
+        argv += ["--max-area-km2", str(float(args["max_area_km2"]))]
+    if args.get("poi_weights"):
+        poi_p, _ = resolve_path(str(args["poi_weights"]), kind="in")
+        if not os.path.exists(poi_p):
+            return {"ok": False, "kind": "missing_file", "message": f"POI weights file not found: {poi_p}"}
+        argv += ["--poi-weights", poi_p]
+    if args.get("connectors_k") is not None:
+        argv += ["--connectors-k", str(int(args["connectors_k"]))]
+    if args.get("avoid_classes") is not None:
+        ac = args["avoid_classes"]
+        ac_str = ",".join(str(c) for c in ac) if isinstance(ac, (list, tuple)) else str(ac)
+        if ac_str.strip():
+            argv += ["--avoid-classes", ac_str]
+    if args.get("external_taz"):
+        argv += ["--external-taz"]
+
     report, error = _run_py_script(MAKE_TAZ, argv)
     if error:
         return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
@@ -2073,56 +2135,154 @@ def tool_draw_features(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
-    """Shortest paths and all-or-nothing assignment on a digitised network.
+    """TAZ-OD-Fratar-UE traffic assignment and anomaly diagnostics.
 
-    TransCAD's own network builder is refused by this build (createNetwork answers "Cannot create
-    file <layer>, location might be read-only"), so the analysis runs in the helper and the result
-    is returned as attributes the caller can render or write back.
+    Supports:
+    - Direct TAZ state JSON (`taz`) integrating centroid connectors as directed virtual-impedance edges
+    - Zone-ID OD tables in `.csv` (square matrix or long table), `.json`, or native TransCAD `.mtx`
+      (auto-bridged via `tc_export_table(kind='matrix')`)
+    - Doubly-constrained Fratar OD balancing (`fratar_targets`, plus standalone `only_balance`)
+    - Per-road-class BPR `(alpha, beta)` parameter table (`bpr_params`)
+    - Structured `diagnostics` (V/C > 1.5 hotspots, overloaded connectors, disconnected OD pairs, tuning actions)
     """
-    network, network_info = resolve_path(_require(args.get("network"), "network"), kind="in")
-    if not os.path.exists(network):
-        return {"ok": False, "kind": "missing_file", "message": f"network not found: {network}", "path_info": network_info}
-    inv = _validate_network_spec(network)
-    if not inv["ok"]:
-        return {
-            "ok": False,
-            "kind": "invalid_network",
-            "message": "; ".join(inv["errors"][:5]),
-            "errors": inv["errors"],
-            "path_info": network_info,
-        }
+    only_balance = bool(args.get("only_balance"))
+    taz_path = None
+    if args.get("taz"):
+        taz_path, taz_info = resolve_path(str(args["taz"]), kind="in")
+        if not os.path.exists(taz_path):
+            return {"ok": False, "kind": "missing_file", "message": f"TAZ state JSON not found: {taz_path}", "path_info": taz_info}
+
+    network = None
+    network_info = None
+    if args.get("network"):
+        network, network_info = resolve_path(str(args["network"]), kind="in")
+        if not os.path.exists(network):
+            return {"ok": False, "kind": "missing_file", "message": f"network not found: {network}", "path_info": network_info}
+        inv = _validate_network_spec(network)
+        if not inv["ok"]:
+            return {
+                "ok": False,
+                "kind": "invalid_network",
+                "message": "; ".join(inv["errors"][:5]),
+                "errors": inv["errors"],
+                "path_info": network_info,
+            }
+    elif not taz_path and not only_balance:
+        return {"ok": False, "kind": "missing_required_argument",
+                "message": "give network, taz (with embedded roads_data), or only_balance=true with fratar_targets"}
+
     out, out_info = resolve_path(str(args.get("out") or "analysis/assignment.json"), kind="out")
-    argv = ["--network", network, "--out", out,
+    argv = ["--out", out,
             "--speed", str(float(args.get("speed", 40))),
             "--capacity", str(float(args.get("capacity", 200))),
             "--trips", str(float(args.get("trips", 50))),
             "--snap-m", str(float(args.get("snap_m", 15))),
             "--method", str(args.get("method") or "aon")]
+    if network:
+        argv += ["--network", network]
+    if taz_path:
+        argv += ["--taz", taz_path]
+    if args.get("connector_speed") is not None:
+        argv += ["--connector-speed", str(float(args["connector_speed"]))]
+    if args.get("connector_penalty_min") is not None:
+        argv += ["--connector-penalty-min", str(float(args["connector_penalty_min"]))]
+    if args.get("connector_capacity") is not None:
+        argv += ["--connector-capacity", str(float(args["connector_capacity"]))]
     if args.get("max_iter") is not None:
         argv += ["--max-iter", str(int(args["max_iter"]))]
     if args.get("rel_gap") is not None:
         argv += ["--rel-gap", str(float(args["rel_gap"]))]
+    if args.get("bpr_alpha") is not None:
+        argv += ["--bpr-alpha", str(float(args["bpr_alpha"]))]
+    if args.get("bpr_beta") is not None:
+        argv += ["--bpr-beta", str(float(args["bpr_beta"]))]
+    if args.get("bpr_params") is not None:
+        bp = args["bpr_params"]
+        if isinstance(bp, dict):
+            argv += ["--bpr-params", json.dumps(bp, ensure_ascii=False)]
+        else:
+            bp_s = str(bp).strip()
+            if not bp_s.startswith("{"):
+                bp_s, _ = resolve_path(bp_s, kind="in")
+            argv += ["--bpr-params", bp_s]
+    if args.get("fratar_targets") is not None:
+        ft = args["fratar_targets"]
+        if isinstance(ft, dict):
+            argv += ["--fratar-targets", json.dumps(ft, ensure_ascii=False)]
+        else:
+            ft_s = str(ft).strip()
+            if not ft_s.startswith("{"):
+                ft_s, _ = resolve_path(ft_s, kind="in")
+            argv += ["--fratar-targets", ft_s]
+    if only_balance:
+        argv += ["--only-balance"]
     if args.get("one_way"):
-        # Default is two-way: a road link carries traffic both ways, and the FWD/BWD split
-        # in the report is what distinguishes "unused link" from "direction ignored".
         argv += ["--one-way"]
+
+    temp_mtx_csv = None
+    od_source_mtx = None
     if args.get("od"):
         od, _ = resolve_path(str(args["od"]), kind="in")
         if not os.path.exists(od):
             return {"ok": False, "kind": "missing_file", "message": f"OD file not found: {od}"}
-        argv += ["--od", od]
+        if od.lower().endswith(".mtx"):
+            # Bridge native TransCAD .mtx into a square-matrix CSV via tc_export_table(kind='matrix')
+            zone_ids = args.get("od_zone_ids")
+            if not zone_ids and taz_path:
+                try:
+                    with open(taz_path, "r", encoding="utf-8-sig") as fh:
+                        tjson = json.load(fh)
+                    zone_ids = [z["id"] for z in (tjson.get("zones_data") or [])]
+                except Exception:
+                    zone_ids = None
+            if not zone_ids:
+                minfo = tool_matrix_info({"file": od})
+                if minfo.get("ok") and minfo.get("rows"):
+                    zone_ids = list(range(1, int(minfo["rows"]) + 1))
+            if not zone_ids:
+                return {"ok": False, "kind": "missing_required_argument",
+                        "message": "pass taz or od_zone_ids when reading a native .mtx OD matrix"}
+            temp_mtx_csv = os.path.splitext(out)[0] + ".__mtx_bridge.csv"
+            exp = tool_export_table({
+                "kind": "matrix",
+                "source": od,
+                "rows": [str(z) for z in zone_ids],
+                "columns": [str(z) for z in zone_ids],
+                "path": temp_mtx_csv,
+            })
+            if not exp.get("ok"):
+                return {"ok": False, "kind": "mtx_export_failed",
+                        "message": f"failed to bridge .mtx OD file: {exp.get('message') or exp}",
+                        "export_detail": exp}
+            od_source_mtx = od
+            argv += ["--od", temp_mtx_csv]
+        else:
+            argv += ["--od", od]
     elif args.get("auto_od"):
         argv += ["--auto-od", str(int(args["auto_od"]))]
+
     if args.get("geo"):
         geo, _ = resolve_path(str(args["geo"]), kind="in")
         argv += ["--geo", geo]
         if args.get("base"):
             base, _ = resolve_path(str(args["base"]), kind="in")
             argv += ["--base", base, "--width", str(int(args.get("line_width", 3)))]
-    report, error = _run_py_script(ANALYSIS, argv, timeout=900)
+
+    try:
+        report, error = _run_py_script(ANALYSIS, argv, timeout=900)
+    finally:
+        if temp_mtx_csv and os.path.exists(temp_mtx_csv):
+            try:
+                os.remove(temp_mtx_csv)
+            except OSError:
+                pass
+
     if error:
         return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
-    return dict(report, ok=True, path_info=out_info)
+    res = dict(report, ok=True, path_info=out_info)
+    if od_source_mtx:
+        res["od_source_mtx"] = od_source_mtx
+    return res
 
 
 def tool_geo_pixels(args: dict[str, Any]) -> dict[str, Any]:
@@ -4366,24 +4526,49 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_make_taz",
-        "description": "Cut traffic analysis zones over an extent and write zones, centroids, centroid connectors and the road layer as shapefiles. Give geo (mosaic JSON) so the grid inherits the imagery bounds, and roads so each centroid is connected to the nearest network vertex.",
+        "description": "Cut hierarchical traffic analysis zones (with Pole of Inaccessibility + POI interior centroids, compliant mid-link k=1..4 connectors, sliver merge, oversized subdivision, and External TAZs) OR apply incremental interactive edits (merge, split, rewire_connector) on an existing <stem>.json TAZ bundle.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "zones": S("GeoJSON polygons to use as zone boundaries instead of a grid"),
-                "from_roads": S("road network JSON; cut one zone per block enclosed by it. Zone "
-                                "boundaries are the links themselves, so every edge is a straight "
-                                "segment between real vertices and the centroid sits inside its "
-                                "block - this is the 'zones follow the real network' mode"),
+                "from_roads": S("road network JSON; cut one zone per block enclosed by it"),
+                "boundary_classes": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "road/barrier classes used to cut TAZ faces (e.g. 'Expressway,Arterial,Water,Rail'); lower-tier local roads stay inside zones",
+                },
+                "min_area_km2": N("auto-merge sliver zones smaller than this area (km2) into adjacent zones"),
+                "max_area_km2": N("auto-subdivide oversized zones larger than this area (km2) via interior roads or orthogonal bisection"),
+                "poi_weights": S("JSON/GeoJSON of POI or building points with weights to pull centroids strictly inside zones"),
+                "connectors_k": N("compliant mid-link centroid connectors per internal zone (1..4); default 1"),
+                "avoid_classes": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "road classes to avoid for centroid connectors (default avoids expressway/highway/freeway)",
+                },
+                "external_taz": {"type": "boolean", "description": "auto-generate External TAZ zones at study-area perimeter gateways"},
                 "geo": S("mosaic JSON whose bounds become the study extent"),
                 "bbox": S("alternative extent: 'west,south,east,north'"),
                 "rows": N("grid rows; default 4"),
                 "cols": N("grid columns; default 4"),
                 "roads": S("road network JSON for centroid connectors and the road layer"),
-                "gap": N("inset each grid cell by this fraction of the cell size (0.006 works); "
-                         "TransCAD's ImportShapefile dissolves adjacent polygons that share an edge, "
-                         "so a gapless 4x4 grid arrives as 12 records with renumbered IDs"),
-                "out": S("output .shp stem; default taz/taz.shp"),
+                "gap": N("inset each grid cell by this fraction of the cell size (0.006 prevents ImportShapefile dissolving grid cells)"),
+                "edit": {"type": "string", "enum": ["merge", "split", "rewire_connector"],
+                         "description": "incremental interactive edit primitive on an existing <stem>.json TAZ bundle"},
+                "taz_json": S("existing <stem>.json state file for edit='merge'|'split'|'rewire_connector'"),
+                "zone_ids": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "integer"}}],
+                    "description": "2+ zone IDs to merge when edit='merge'",
+                },
+                "zone_id": N("target zone ID when edit='split' or edit='rewire_connector'"),
+                "split_line": {
+                    "oneOf": [{"type": "string"}, {"type": "array"}],
+                    "description": "cut polyline 'lon1,lat1;lon2,lat2' or [[lon,lat],...] for edit='split'",
+                },
+                "target_point": {
+                    "oneOf": [{"type": "string"}, {"type": "array"}],
+                    "description": "attachment point 'lon,lat' or [lon,lat] for edit='rewire_connector'",
+                },
+                "target_link": S("road link ID to attach connector to when edit='rewire_connector'"),
+                "out": S("output .shp stem; default taz/taz.shp (or in-place overwrite of taz_json during edit)"),
             },
             "additionalProperties": False,
         },
@@ -4438,31 +4623,43 @@ TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_analysis",
-        "description": "Shortest paths and all-or-nothing traffic assignment on a digitised network: fuses traced segment ends, runs Dijkstra per OD pair, accumulates flow, and reports length/flow/V-C/time/LOS per link. An overlay image is written when geo and base are supplied.",
+        "description": "TAZ-OD-Fratar-UE traffic assignment and anomaly diagnostics: integrates TAZ centroid connectors as directed virtual-impedance edges, accepts zone_id OD tables (.csv/.json/.mtx), optionally runs doubly-constrained Fratar OD balancing (pre-step or standalone), applies per-road-class BPR parameters in AON or Frank-Wolfe UE, and returns structured diagnostics (V/C > 1.5 hotspots, overloaded connectors, disconnected OD pairs, tuning actions).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "network": S("network JSON (polylines, or links+nodes)"),
-                "od": S("OD pairs JSON [{from:[lon,lat], to:[lon,lat], trips:n}]"),
-                "auto_od": N("generate this many seed nodes as OD pairs when no file is given"),
+                "network": S("network JSON/GeoJSON (optional if taz embeds roads_data or only_balance=true)"),
+                "taz": S("TAZ state JSON (<stem>.json from tc_make_taz) to load zone centroids and connectors"),
+                "od": S("OD demand file: .json (coord/zone pairs or matrix), .csv (square matrix or long table), or native TransCAD .mtx"),
+                "od_zone_ids": A("optional ordered zone IDs when reading a native .mtx without taz"),
+                "auto_od": N("generate this many seed zones/nodes as OD pairs when no od file is given"),
                 "trips": N("trips per generated OD pair; default 50"),
-                "speed": N("free-flow speed km/h; default 40"),
-                "capacity": N("link capacity in vehicles for the V/C ratio; default 200"),
-                "snap_m": N("fuse polyline ends within this distance; default 15"),
-                "one_way": {"type": "boolean",
-                            "description": "treat links as directional; default is two-way. The "
-                                           "report splits FWD/BWD per link, so 0 flow means no OD "
-                                           "pair needed that link, not that a direction was ignored"},
+                "speed": N("default free-flow speed km/h; default 40"),
+                "capacity": N("default link capacity (pcu/h) for V/C; default 200"),
+                "connector_speed": N("centroid connector virtual speed km/h; default 15"),
+                "connector_penalty_min": N("centroid connector virtual access/egress penalty in minutes; default 0.5"),
+                "connector_capacity": N("centroid connector nominal capacity (pcu/h) for overload diagnostics; default 1500"),
+                "snap_m": N("fuse polyline ends and T-junctions within this distance (m); default 15"),
+                "one_way": {"type": "boolean", "description": "treat links as directional; default is two-way"},
                 "geo": S("mosaic JSON, enables the overlay image"),
                 "base": S("background image for the overlay"),
                 "line_width": N("overlay line width; default 3"),
                 "method": {"type": "string", "enum": ["aon", "ue"],
-                           "description": "aon = all-or-nothing (default); ue = Frank-Wolfe BPR User Equilibrium"},
+                           "description": "aon = all-or-nothing (default); ue = Frank-Wolfe class-BPR User Equilibrium"},
                 "max_iter": N("Frank-Wolfe UE max iterations; default 60"),
                 "rel_gap": N("Frank-Wolfe UE relative gap tolerance; default 0.001"),
+                "bpr_alpha": N("fallback BPR alpha for unclassified links; default 0.15"),
+                "bpr_beta": N("fallback BPR beta for unclassified links; default 4.0"),
+                "bpr_params": {
+                    "oneOf": [{"type": "string"}, {"type": "object"}],
+                    "description": "per-road-class BPR (alpha, beta) overrides as JSON object or file path (defaults: expressway 0.15/4.0, arterial 0.20/4.0, collector 0.25/3.5, local 0.30/3.0, connector 0.0/1.0)",
+                },
+                "fratar_targets": {
+                    "oneOf": [{"type": "string"}, {"type": "object"}],
+                    "description": "Fratar balancing targets {'productions':..., 'attractions':..., 'zones':..., 'epsilon':1e-6} (object or JSON file) run as pre-step before assignment",
+                },
+                "only_balance": {"type": "boolean", "description": "run Fratar OD balancing only and emit balanced OD JSON + CSV without assignment"},
                 "out": S("output JSON; default analysis/assignment.json"),
             },
-            "required": ["network"],
             "additionalProperties": False,
         },
         "handler": tool_analysis,
