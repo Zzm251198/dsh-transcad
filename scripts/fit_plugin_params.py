@@ -429,6 +429,9 @@ def run_fitting(dataset_dir, profiles_dir):
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Fit lightweight BPR, TAZ boundary & connector parameters for dsh-transcad")
     ap.add_argument("--dataset", default=DEFAULT_DATASET)
     ap.add_argument("--profiles-dir", default=DEFAULT_PROFILES_DIR)

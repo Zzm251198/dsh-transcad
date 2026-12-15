@@ -1535,6 +1535,9 @@ def draw_overlay(args, lines, records):
 
 
 def main(argv=None):
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="TAZ-OD-UE traffic assignment, Fratar balancing, and diagnostics")
     ap.add_argument("--network", help="road network JSON/GeoJSON (optional when --taz has roads_data or --only-balance)")
     ap.add_argument("--taz", help="TAZ state JSON (<stem>.json from make_taz.py) to load centroid connectors")

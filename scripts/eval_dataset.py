@@ -32,7 +32,13 @@ EXPRESSWAY_TOKENS = ("expressway", "freeway", "motorway", "highway", "高速", "
 
 
 def script_supports_flag(script_path, flag):
-    r = subprocess.run([sys.executable, script_path, "--help"], capture_output=True, text=True)
+    r = subprocess.run(
+        [sys.executable, script_path, "--help"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
     return flag in (r.stdout or "") + (r.stderr or "")
 
 
@@ -322,7 +328,7 @@ def eval_case(case_dir, tmp_root, use_planner_defaults=True):
         cmd_auto = [sys.executable, MAKE_TAZ, "--from-roads", roads_p, "--out", stem_auto]
         if barriers_p and has_barriers_flag:
             cmd_auto += ["--barriers", barriers_p]
-        r_auto = subprocess.run(cmd_auto, capture_output=True, text=True)
+        r_auto = subprocess.run(cmd_auto, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r_auto.returncode == 0:
             result["taz_auto"] = evaluate_taz_output(stem_auto, barriers, roads_p)
         else:
@@ -334,7 +340,7 @@ def eval_case(case_dir, tmp_root, use_planner_defaults=True):
         cmd_ref = [sys.executable, MAKE_TAZ, "--zones", ref_taz_geo, "--roads", roads_p, "--out", stem_ref]
         if barriers_p and has_barriers_flag:
             cmd_ref += ["--barriers", barriers_p]
-        r_ref = subprocess.run(cmd_ref, capture_output=True, text=True)
+        r_ref = subprocess.run(cmd_ref, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r_ref.returncode == 0:
             result["taz_on_ref_polygons"] = evaluate_taz_output(stem_ref, barriers, roads_p)
         else:
@@ -356,7 +362,7 @@ def eval_case(case_dir, tmp_root, use_planner_defaults=True):
         ]
         if has_conn_speed_flag:
             cmd_ue += ["--connector-penalty-min", "0.0", "--connector-capacity", "99999"]
-        r_ue = subprocess.run(cmd_ue, capture_output=True, text=True)
+        r_ue = subprocess.run(cmd_ue, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r_ue.returncode == 0:
             result["ue_calibration"] = compute_geh_r2(ref_csv, ue_out)
         else:
@@ -377,7 +383,7 @@ def eval_case(case_dir, tmp_root, use_planner_defaults=True):
         ]
         if has_first_thru_flag and meta.get("first_thru_node", 1) > 1:
             cmd_ue += ["--first-thru-node", str(meta["first_thru_node"])]
-        r_ue = subprocess.run(cmd_ue, capture_output=True, text=True)
+        r_ue = subprocess.run(cmd_ue, capture_output=True, text=True, encoding="utf-8", errors="replace")
         if r_ue.returncode == 0:
             result["ue_calibration"] = compute_geh_r2(ref_csv, ue_out)
         else:
@@ -387,6 +393,9 @@ def eval_case(case_dir, tmp_root, use_planner_defaults=True):
 
 
 def main():
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Evaluate dsh-transcad against datasets/taz-od-v1")
     ap.add_argument("--dataset", default=os.path.join(REPO_ROOT, "datasets", "taz-od-v1"))
     ap.add_argument("--cases", help="comma-separated subset of case IDs")
@@ -408,7 +417,7 @@ def main():
             report["cases"][cid] = eval_case(cdir, tmp_root)
 
         if args.run_npm_test:
-            r = subprocess.run("npm test", cwd=REPO_ROOT, shell=True, capture_output=True, text=True)
+            r = subprocess.run("npm test", cwd=REPO_ROOT, shell=True, capture_output=True, text=True, encoding="utf-8", errors="replace")
             report["npm_test"] = {
                 "exit_code": r.returncode,
                 "ok": r.returncode == 0,

@@ -1963,6 +1963,9 @@ def run(args):
 
 
 def main(argv=None):
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            _stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Compile hierarchical TAZ zones, interior centroids and compliant connectors")
     ap.add_argument("--bbox", help="west,south,east,north")
     ap.add_argument("--zones", help="GeoJSON polygons to use as zone boundaries instead of a grid")
