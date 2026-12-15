@@ -7,7 +7,12 @@
 
 TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常操作高度依赖鼠标交互，且其 6.0 版本 COM 自动化接口仅开放迟到绑定入口 `Function(名称, ...参数)`。`dsh-transcad` 不使用 fragile 的模拟点击，而是以 **COM 迟到绑定 + `rscc` 动态编译 GISDK 宏 + 弹窗看门狗 + 外部几何/UE 求解管线** 构成完整闭环：
 
-- **53 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `41,436 B` 降至 `2,563 B`（常驻上下文体积压缩 **93.8%**），通过 `tc_search_tools`（支持中英文同义词）/ `tc_describe_tool` / `tc_call_tool` + `tc_plan_run` 按需调用。
+- **54 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式 + 企业级安全边界**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `47,129 B` 降至 `2,587 B`（常驻上下文压缩 **94.5%**）；内置 **Dedicated COM STA 独占工作线程**（瞬态 RPC 断线自愈 + `.lok` 锁检测）、异步 `JobManager` 票据队列（`async_mode=true` + `job_status`）、工具安全分级（`TRANSCAD_SAFE_MODE=1` 一键屏蔽高危任意执行逃生舱）与 `TRANSCAD_STRICT_WORKDIR=1` 路径沙箱硬拦截。
+- **AequilibraE + GMNS 对齐的高性能进程内后端（`engine/`，零子进程开销）**：
+  - **单一数据契约与特征真源（`engine/schema.py` + `engine/features.py`）**：统一 `RoadClass` / `NetworkBundle`、支持 GeoJSON / JSON / SQLite / **GMNS（`node.csv`/`link.csv`/`zone.csv`）** 读写，模型产物强制携带 `feature_schema_version` + `feature_checksum` 防 Training-Serving Skew；
+  - **SQLite 单文件拓扑模型库（`engine/project.py`）**：通过 `PRAGMA foreign_keys = ON` 与数据库触发器锁死节点-路段-连杆拓扑完整性（禁止自环、禁止删除被引用节点、节点移动自动同步相邻几何、硬拦截内部小区连杆直连快速路）；
+  - **Open Matrix v0.2（`engine/omx.py`）**：原生 HDF5（`h5py`）+ 零依赖 ZIP-NPY 双后端自动魔数识别；
+  - **CSR + Bi-conjugate Frank-Wolfe (BFW) + 完整四阶段 & Quasi-DTA（`engine/graph.py`, `assignment.py`, `network_builder.py`, `demand.py`, `dta.py`）**：自动探测 SciPy C `csgraph` 内核（5,000 节点 19,700 弧 BFW 亚秒收敛 `615ms`），支持路网拓扑清洗（立交保护/毛刺修剪/交叉口聚类）、出行发生吸引 + Skim + 双约束重力分布（`four_step`）、多时段残余排队结转（`dta`）、特定瓶颈路段 OD 溯源（`select_link`）及可选 `Path4GMNS` 外挂适配。
 - **92 个 GISDK 函数实机分级与 64 个编译宏**：`ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10`；新增 COM `OpenTable("FFB")` + `ExportView("CSV")` 直出整表（`tc_export_table(kind="ffb")`），并自动校验无 `>1e15` 错位垃圾值。
 - **分层 TAZ 划分 + 交互式微调原语**：支持 `--boundary-classes`（仅用快速路/主干道/水系/铁路构面，支路留小区内部）、碎面自动合并（`min_area_km2`）、超大面按内部路/正交细分（`max_area_km2`）、**极点内点（Pole of Inaccessibility）+ POI 加权质心**（保证 100% 落于凹多边形内部）、`k=1..4` 合规中段连杆（避开高速/快速路与交叉口端点）、边界出入口自动生成外部小区（`external_taz`），以及 **`merge` / `split` / `rewire_connector`** 增量编辑原语。
 - **TAZ ↔ OD ↔ Fratar ↔ 分等级 BPR UE 联合管线**：将连杆作为带虚拟阻抗的有向边并入分配图（禁止质心过境穿行），支持 `zone_id` 形式 OD 表（`.csv` 方阵/长表、`.json` 及自动桥接原生 TransCAD `.mtx`）、内置 **Fratar 双约束平衡**（前置或 `only_balance` 独立模式）、**分道路等级 BPR 参数表**（快速路/主干道/次干道/支路/连杆）与结构化 **异常诊断 `diagnostics`**（`V/C > 1.5` 热点、连杆过载、未连通 OD 对与可执行的 `merge/split/rewire_connector` 反调建议）。
@@ -17,22 +22,21 @@ TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常�
 - **场景自适应参数模板（`profiles/`）与轻量级学习打分器**：内置 4 套基于 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合（RMSE `2.18 → 0.051`，-97.6%）固化的场景模板（`cbd_high_density` / `urban_mixed` / `suburban_newtown` / `river_barrier_corridor`），以及纯 Python L2 逻辑回归边界/连杆打分器（`profiles/learned_scorers.json`，快速路硬屏蔽违规率 `0%`）；配套 4 道单调防退化离线回归门禁（`test/planner-regression.test.mjs`），每次改动自动在 `datasets/taz-od-v1` 与 `datasets/param-fitting-v1` 上校验只升不降。
 - **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
 
-**实机验收状态（v0.30.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、9/9 跨工具联动链通过、16/16 离线单测与规划师回归门禁通过（`01_sioux_falls` `R²=0.9998`、`02_anaheim` `R²=0.9983`）。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
+**验收状态（v0.31.0，TransCAD 6.0 build 6030）**：54 工具模块化架构（`server/server.py` 5,593 行瘦身至 356 行薄入口 + 6 个领域模块 + 进程内直调 `engine/`）、11/11 Python 原生单测通过（含 Training-Serving Parity `atol=1e-9`、P1/P0/P2 全覆盖）、20/20 离线契约与规划师回归门禁在英文 Windows `cp1252` 下全绿（`01_sioux_falls` BFW 86 步收敛至 `rel_gap=8.4e-5`、`02_anaheim` `R²=0.9994`）。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 .antigravity-plugin/  Antigravity 插件清单 + mcp_config.json + hooks.json
 .codex-plugin/        Codex 插件清单 + .mcp.json
 cordis.patch.yml      dsh Cordis bundle 注册补丁
-lib/index.js          Cordis 插件：探测注册表，注册 stdio MCP 服务
-lib/paths.mjs         路径与 Python 解释器解析（~/.dsh/transcad.json）
-lib/probe.py          纯读注册表识别 TransCAD COM + Windows UAC 权限上下文
-lib/deliver.py        离线三态交付门禁（0 pass / 1 fail / 2 unknown + SHA-256）
+lib/                  Cordis 入口、路径解析、纯读注册表探针、离线三态交付门禁
 gisdk/tc_lib.rsc      64 个 GISDK 宏库（rscc.exe 动态编译）
-server/server.py      MCP 服务端（53 工具 / 4 入口 Discovery / 严 JSON / 计划缓存 / 看门狗）
-scripts/              14 个几何/瓦片/提线/TAZ/Frank-Wolfe UE/专题图/原子暂存脚本
+engine/               高性能进程内建模后端（schema/network_builder/demand/project/omx/graph/assignment/dta/features/taz/pipeline）
+server/               模块化 MCP 服务端（薄入口 server.py + context + registry + driver/{com,media,ui,helpers} + tools/* 6 域 54 工具）
+scripts/              CLI 薄壳与离线评估/参数拟合/制图辅助脚本
+profiles/             4 套拟合场景参数模板 + 带契约校验指纹的 learned_scorers.json
 bin/dsh-transcad.mjs  doctor / probe / serve / deliver / plan / install / config
-skills/transcad-automation/SKILL.md  Agent 制图与核验 SOP 技能
-test/                 离线契约单测（npm test）与双模式协议握手脚本
+skills/transcad-automation/SKILL.md  Agent 制图与规划师 8 规则 SOP 技能
+test/                 20 项离线契约/规划师门禁（npm test）+ 11 项 Python 原生单测（npm run test:py）+ 双模式握手
 ```
 
 English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 53 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 93.8%), hierarchical TAZ cutting & interactive edits (`merge`/`split`/`rewire_connector`), unified TAZ–OD(`.csv`/`.mtx`)–Fratar–class-BPR Frank-Wolfe UE assignment with anomaly diagnostics, native FFB CSV export, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).

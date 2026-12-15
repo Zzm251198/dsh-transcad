@@ -35,6 +35,18 @@
       "degree_v",
       "dist_to_bbox_edge_ratio"
     ],
+    "feature_schema_version": "1.0",
+    "feature_names": [
+      "klass_rank",
+      "lanes",
+      "speed_kmh",
+      "capacity",
+      "length_km",
+      "degree_u",
+      "degree_v",
+      "dist_to_bbox_edge_ratio"
+    ],
+    "feature_checksum": "d3de2e8f90d79f7d",
     "weights": [
       0.755777,
       0.675702,
@@ -101,6 +113,15 @@
       "dist_to_nearest_centroid_km",
       "on_expressway"
     ],
+    "feature_schema_version": "1.0",
+    "feature_names": [
+      "max_incident_klass_rank",
+      "min_incident_klass_rank",
+      "node_degree",
+      "dist_to_nearest_centroid_km",
+      "on_expressway"
+    ],
+    "feature_checksum": "1c8d0c29fab95393",
     "weights": [
       -0.512849,
       -0.269046,

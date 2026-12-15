@@ -1,0 +1,978 @@
+#!/usr/bin/env python
+"""AequilibraE-inspired SQLite single-file transport model project with topological triggers.
+
+Enforces relational & topological integrity directly inside SQLite via foreign keys,
+CHECK constraints, and BEFORE/AFTER triggers:
+- No dangling links (a_node / b_node must exist in `nodes`; deleting referenced nodes is blocked)
+- No self-loops (a_node != b_node)
+- Automatic node-coordinate -> link endpoint geometry & timestamp synchronization
+- Hard topological guardrail: internal zone connectors cannot attach to Expressway/Freeway links
+  or expressway-only nodes (mirrors human transport planner rule #6)
+- Transactional persistence of assignment runs & link flows (`assignment_runs`, `link_flows`)
+
+Zero external dependencies: relies purely on Python stdlib `sqlite3` + `json` + `math`.
+Geometry is stored in both SpatiaLite-compatible WKT (`geometry_wkt`) and GeoJSON (`geometry_json`).
+"""
+from __future__ import annotations
+
+import datetime as _dt
+import json
+import math
+import os
+import sqlite3
+from typing import Any, Iterable
+
+SCHEMA_VERSION = "1.0.0"
+
+_EXPRESSWAY_SQL_TOKENS = (
+    "expressway",
+    "freeway",
+    "motorway",
+    "highway",
+    "interstate",
+    "快速路",
+    "高速",
+    "高速公路",
+)
+
+
+def _utc_now() -> str:
+    return _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _haversine_m(p1: tuple[float, float], p2: tuple[float, float]) -> float:
+    lon1, lat1 = float(p1[0]), float(p1[1])
+    lon2, lat2 = float(p2[0]), float(p2[1])
+    # Fallback to Euclidean when coordinates are clearly local planar meters rather than WGS84 degrees
+    if abs(lon1) > 180.0 or abs(lat1) > 90.0 or abs(lon2) > 180.0 or abs(lat2) > 90.0:
+        return math.hypot(lon2 - lon1, lat2 - lat1)
+    r = 6371000.0
+    p1r, p2r = math.radians(lat1), math.radians(lat2)
+    dp = math.radians(lat2 - lat1)
+    dl = math.radians(lon2 - lon1)
+    a = math.sin(dp / 2.0) ** 2 + math.cos(p1r) * math.cos(p2r) * math.sin(dl / 2.0) ** 2
+    return 2.0 * r * math.asin(min(1.0, math.sqrt(a)))
+
+
+def _linestring_wkt(pts: Iterable[Iterable[float]]) -> str:
+    coords = ", ".join(f"{float(p[0]):.7f} {float(p[1]):.7f}" for p in pts)
+    return f"LINESTRING({coords})"
+
+
+def _polygon_wkt(ring: Iterable[Iterable[float]]) -> str:
+    pts = [list(p) for p in ring]
+    if pts and pts[0] != pts[-1]:
+        pts.append(pts[0])
+    coords = ", ".join(f"{float(p[0]):.7f} {float(p[1]):.7f}" for p in pts)
+    return f"POLYGON(({coords}))"
+
+
+def _parse_int_id(val: Any) -> int | None:
+    if val is None or val == "":
+        return None
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return val
+    try:
+        f = float(val)
+        if f.is_integer():
+            return int(f)
+    except (TypeError, ValueError):
+        pass
+    return None
+
+
+SCHEMA_SQL = """
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS project_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS nodes (
+    node_id INTEGER PRIMARY KEY,
+    x REAL NOT NULL,
+    y REAL NOT NULL,
+    is_centroid INTEGER NOT NULL DEFAULT 0 CHECK(is_centroid IN (0, 1)),
+    is_external INTEGER NOT NULL DEFAULT 0 CHECK(is_external IN (0, 1)),
+    is_thru INTEGER NOT NULL DEFAULT 1 CHECK(is_thru IN (0, 1)),
+    zone_id INTEGER,
+    name TEXT DEFAULT '',
+    geometry_wkt TEXT GENERATED ALWAYS AS (printf('POINT(%.7f %.7f)', x, y)) VIRTUAL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS zones (
+    zone_id INTEGER PRIMARY KEY,
+    name TEXT DEFAULT '',
+    zone_type TEXT NOT NULL DEFAULT 'internal' CHECK(zone_type IN ('internal', 'external')),
+    land_use TEXT DEFAULT '',
+    area_km2 REAL DEFAULT 0.0 CHECK(area_km2 >= 0.0),
+    cx REAL NOT NULL,
+    cy REAL NOT NULL,
+    production REAL NOT NULL DEFAULT 0.0,
+    attraction REAL NOT NULL DEFAULT 0.0,
+    geometry_wkt TEXT DEFAULT '',
+    geometry_json TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS links (
+    link_id TEXT PRIMARY KEY,
+    a_node INTEGER NOT NULL REFERENCES nodes(node_id) ON DELETE RESTRICT ON UPDATE CASCADE,
+    b_node INTEGER NOT NULL REFERENCES nodes(node_id) ON DELETE RESTRICT ON UPDATE CASCADE,
+    direction INTEGER NOT NULL DEFAULT 0 CHECK(direction IN (-1, 0, 1)),
+    klass TEXT NOT NULL DEFAULT 'Road',
+    lanes INTEGER NOT NULL DEFAULT 2 CHECK(lanes > 0),
+    speed_kmh REAL NOT NULL DEFAULT 40.0 CHECK(speed_kmh > 0.0),
+    capacity REAL NOT NULL DEFAULT 1000.0 CHECK(capacity > 0.0),
+    length_m REAL NOT NULL CHECK(length_m > 0.0),
+    free_flow_time_min REAL CHECK(free_flow_time_min IS NULL OR free_flow_time_min > 0.0),
+    bpr_alpha REAL NOT NULL DEFAULT 0.15 CHECK(bpr_alpha >= 0.0),
+    bpr_beta REAL NOT NULL DEFAULT 4.0 CHECK(bpr_beta > 0.0),
+    is_connector INTEGER NOT NULL DEFAULT 0 CHECK(is_connector IN (0, 1)),
+    geometry_wkt TEXT DEFAULT '',
+    geometry_json TEXT DEFAULT '',
+    updated_at TEXT NOT NULL,
+    CHECK(a_node != b_node)
+);
+
+CREATE TABLE IF NOT EXISTS connectors (
+    connector_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    zone_id INTEGER NOT NULL REFERENCES zones(zone_id) ON DELETE CASCADE ON UPDATE CASCADE,
+    to_node INTEGER NOT NULL REFERENCES nodes(node_id) ON DELETE RESTRICT ON UPDATE CASCADE,
+    link_id TEXT DEFAULT '',
+    target_klass TEXT NOT NULL DEFAULT 'Road',
+    length_m REAL NOT NULL CHECK(length_m > 0.0),
+    speed_kmh REAL NOT NULL DEFAULT 20.0 CHECK(speed_kmh > 0.0),
+    capacity REAL NOT NULL DEFAULT 1500.0 CHECK(capacity > 0.0),
+    penalty_min REAL NOT NULL DEFAULT 0.0 CHECK(penalty_min >= 0.0),
+    is_external INTEGER NOT NULL DEFAULT 0 CHECK(is_external IN (0, 1)),
+    geometry_wkt TEXT DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS assignment_runs (
+    run_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_name TEXT NOT NULL,
+    method TEXT NOT NULL,
+    backend TEXT NOT NULL,
+    iterations INTEGER NOT NULL,
+    relative_gap REAL NOT NULL,
+    converged INTEGER NOT NULL CHECK(converged IN (0, 1)),
+    total_flow REAL NOT NULL,
+    max_vc REAL NOT NULL,
+    elapsed_ms REAL NOT NULL DEFAULT 0.0,
+    metadata_json TEXT DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS link_flows (
+    run_id INTEGER NOT NULL REFERENCES assignment_runs(run_id) ON DELETE CASCADE,
+    link_id TEXT NOT NULL REFERENCES links(link_id) ON DELETE CASCADE,
+    flow_ab REAL NOT NULL,
+    flow_ba REAL NOT NULL,
+    flow_tot REAL NOT NULL,
+    vc REAL NOT NULL,
+    congested_time_min REAL NOT NULL,
+    los TEXT NOT NULL,
+    PRIMARY KEY(run_id, link_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_links_ab ON links(a_node, b_node);
+CREATE INDEX IF NOT EXISTS idx_links_klass ON links(klass);
+CREATE INDEX IF NOT EXISTS idx_connectors_zone ON connectors(zone_id);
+CREATE INDEX IF NOT EXISTS idx_connectors_node ON connectors(to_node);
+CREATE INDEX IF NOT EXISTS idx_link_flows_run ON link_flows(run_id);
+
+-- ---------------------------------------------------------------------------
+-- Topological Integrity Triggers (AequilibraE-style DB-enforced guarantees)
+-- ---------------------------------------------------------------------------
+
+-- 1. Explicitly reject deleting a node still referenced by any link or connector
+CREATE TRIGGER IF NOT EXISTS trg_nodes_block_delete_in_use
+BEFORE DELETE ON nodes
+BEGIN
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM links WHERE a_node = OLD.node_id OR b_node = OLD.node_id)
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: cannot delete node referenced by links')
+    END;
+    SELECT CASE
+        WHEN EXISTS (SELECT 1 FROM connectors WHERE to_node = OLD.node_id)
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: cannot delete node referenced by connectors')
+    END;
+END;
+
+-- 2. Sync adjacent 2-point link geometries & timestamps when a node moves
+CREATE TRIGGER IF NOT EXISTS trg_nodes_sync_links_after_move
+AFTER UPDATE OF x, y ON nodes
+WHEN OLD.x != NEW.x OR OLD.y != NEW.y
+BEGIN
+    UPDATE links
+    SET
+        geometry_wkt = CASE
+            WHEN geometry_json = '' OR json_array_length(geometry_json) = 2 THEN
+                printf(
+                    'LINESTRING(%.7f %.7f, %.7f %.7f)',
+                    (SELECT x FROM nodes WHERE node_id = links.a_node),
+                    (SELECT y FROM nodes WHERE node_id = links.a_node),
+                    (SELECT x FROM nodes WHERE node_id = links.b_node),
+                    (SELECT y FROM nodes WHERE node_id = links.b_node)
+                )
+            ELSE geometry_wkt
+        END,
+        geometry_json = CASE
+            WHEN geometry_json = '' OR json_array_length(geometry_json) = 2 THEN
+                printf(
+                    '[[%.7f, %.7f], [%.7f, %.7f]]',
+                    (SELECT x FROM nodes WHERE node_id = links.a_node),
+                    (SELECT y FROM nodes WHERE node_id = links.a_node),
+                    (SELECT x FROM nodes WHERE node_id = links.b_node),
+                    (SELECT y FROM nodes WHERE node_id = links.b_node)
+                )
+            ELSE geometry_json
+        END,
+        updated_at = NEW.updated_at
+    WHERE a_node = NEW.node_id OR b_node = NEW.node_id;
+
+    UPDATE connectors
+    SET
+        geometry_wkt = printf(
+            'LINESTRING(%.7f %.7f, %.7f %.7f)',
+            (SELECT cx FROM zones WHERE zone_id = connectors.zone_id),
+            (SELECT cy FROM zones WHERE zone_id = connectors.zone_id),
+            NEW.x,
+            NEW.y
+        ),
+        updated_at = NEW.updated_at
+    WHERE to_node = NEW.node_id;
+END;
+
+-- 3. Reject internal connectors attaching directly to Expressway / Freeway classes
+CREATE TRIGGER IF NOT EXISTS trg_connectors_forbid_expressway_ins
+BEFORE INSERT ON connectors
+WHEN NEW.is_external = 0
+BEGIN
+    SELECT CASE
+        WHEN lower(NEW.target_klass) LIKE '%expressway%'
+          OR lower(NEW.target_klass) LIKE '%freeway%'
+          OR lower(NEW.target_klass) LIKE '%motorway%'
+          OR lower(NEW.target_klass) LIKE '%highway%'
+          OR lower(NEW.target_klass) LIKE '%interstate%'
+          OR NEW.target_klass LIKE '%快速路%'
+          OR NEW.target_klass LIKE '%高速%'
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: internal connector cannot attach directly to expressway/freeway')
+    END;
+    SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM links
+            WHERE is_connector = 0 AND (a_node = NEW.to_node OR b_node = NEW.to_node)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM links
+            WHERE is_connector = 0
+              AND (a_node = NEW.to_node OR b_node = NEW.to_node)
+              AND lower(klass) NOT LIKE '%expressway%'
+              AND lower(klass) NOT LIKE '%freeway%'
+              AND lower(klass) NOT LIKE '%motorway%'
+              AND lower(klass) NOT LIKE '%highway%'
+              AND lower(klass) NOT LIKE '%interstate%'
+              AND klass NOT LIKE '%快速路%'
+              AND klass NOT LIKE '%高速%'
+        )
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: internal connector target node only touches expressway/freeway links')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_connectors_forbid_expressway_upd
+BEFORE UPDATE OF to_node, target_klass, is_external ON connectors
+WHEN NEW.is_external = 0
+BEGIN
+    SELECT CASE
+        WHEN lower(NEW.target_klass) LIKE '%expressway%'
+          OR lower(NEW.target_klass) LIKE '%freeway%'
+          OR lower(NEW.target_klass) LIKE '%motorway%'
+          OR lower(NEW.target_klass) LIKE '%highway%'
+          OR lower(NEW.target_klass) LIKE '%interstate%'
+          OR NEW.target_klass LIKE '%快速路%'
+          OR NEW.target_klass LIKE '%高速%'
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: internal connector cannot attach directly to expressway/freeway')
+    END;
+    SELECT CASE
+        WHEN EXISTS (
+            SELECT 1 FROM links
+            WHERE is_connector = 0 AND (a_node = NEW.to_node OR b_node = NEW.to_node)
+        )
+        AND NOT EXISTS (
+            SELECT 1 FROM links
+            WHERE is_connector = 0
+              AND (a_node = NEW.to_node OR b_node = NEW.to_node)
+              AND lower(klass) NOT LIKE '%expressway%'
+              AND lower(klass) NOT LIKE '%freeway%'
+              AND lower(klass) NOT LIKE '%motorway%'
+              AND lower(klass) NOT LIKE '%highway%'
+              AND lower(klass) NOT LIKE '%interstate%'
+              AND klass NOT LIKE '%快速路%'
+              AND klass NOT LIKE '%高速%'
+        )
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: internal connector target node only touches expressway/freeway links')
+    END;
+END;
+
+-- 4. Guard against self-loops and invalid directions on links
+CREATE TRIGGER IF NOT EXISTS trg_links_topology_guard_ins
+BEFORE INSERT ON links
+BEGIN
+    SELECT CASE
+        WHEN NEW.a_node = NEW.b_node
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: link self-loop (a_node == b_node) is forbidden')
+    END;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_links_topology_guard_upd
+BEFORE UPDATE OF a_node, b_node ON links
+BEGIN
+    SELECT CASE
+        WHEN NEW.a_node = NEW.b_node
+        THEN RAISE(ABORT, 'TOPOLOGY_VIOLATION: link self-loop (a_node == b_node) is forbidden')
+    END;
+END;
+"""
+
+
+class TrafficProject:
+    """Self-contained SQLite transport model repository with topological triggers."""
+
+    def __init__(self, db_path: str = ":memory:", *, srid: int = 4326):
+        self.db_path = db_path
+        if db_path != ":memory:":
+            os.makedirs(os.path.dirname(os.path.abspath(db_path)) or ".", exist_ok=True)
+        self.conn = sqlite3.connect(db_path)
+        self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA foreign_keys = ON;")
+        self.conn.execute("PRAGMA journal_mode = WAL;" if db_path != ":memory:" else "PRAGMA journal_mode = MEMORY;")
+        self.conn.executescript(SCHEMA_SQL)
+        self._init_meta(srid)
+
+    def _init_meta(self, srid: int) -> None:
+        now = _utc_now()
+        defaults = {
+            "schema_version": SCHEMA_VERSION,
+            "srid": str(int(srid)),
+            "created_at": now,
+            "updated_at": now,
+        }
+        with self.conn:
+            for k, v in defaults.items():
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO project_meta(key, value) VALUES (?, ?)",
+                    (k, v),
+                )
+
+    def close(self) -> None:
+        if self.conn is not None:
+            self.conn.close()
+            self.conn = None
+
+    def __enter__(self) -> "TrafficProject":
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
+
+    # ------------------------------------------------------------------ CRUD
+
+    def set_meta(self, key: str, value: Any) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO project_meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(key), str(value)),
+            )
+
+    def get_meta(self, key: str, default: Any = None) -> Any:
+        row = self.conn.execute("SELECT value FROM project_meta WHERE key = ?", (str(key),)).fetchone()
+        return row["value"] if row else default
+
+    def upsert_node(
+        self,
+        node_id: int,
+        x: float,
+        y: float,
+        *,
+        is_centroid: bool = False,
+        is_external: bool = False,
+        is_thru: bool = True,
+        zone_id: int | None = None,
+        name: str = "",
+    ) -> None:
+        now = _utc_now()
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO nodes(node_id, x, y, is_centroid, is_external, is_thru, zone_id, name, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(node_id) DO UPDATE SET
+                    x = excluded.x,
+                    y = excluded.y,
+                    is_centroid = excluded.is_centroid,
+                    is_external = excluded.is_external,
+                    is_thru = excluded.is_thru,
+                    zone_id = excluded.zone_id,
+                    name = excluded.name,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(node_id),
+                    float(x),
+                    float(y),
+                    1 if is_centroid else 0,
+                    1 if is_external else 0,
+                    1 if is_thru else 0,
+                    int(zone_id) if zone_id is not None else None,
+                    str(name or ""),
+                    now,
+                ),
+            )
+
+    def upsert_zone(
+        self,
+        zone_id: int,
+        cx: float,
+        cy: float,
+        *,
+        name: str = "",
+        zone_type: str = "internal",
+        land_use: str = "",
+        area_km2: float = 0.0,
+        production: float = 0.0,
+        attraction: float = 0.0,
+        ring: list[list[float]] | None = None,
+    ) -> None:
+        now = _utc_now()
+        wkt = _polygon_wkt(ring) if ring else ""
+        gjson = json.dumps(ring) if ring else ""
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO zones(
+                    zone_id, name, zone_type, land_use, area_km2, cx, cy,
+                    production, attraction, geometry_wkt, geometry_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(zone_id) DO UPDATE SET
+                    name = excluded.name,
+                    zone_type = excluded.zone_type,
+                    land_use = excluded.land_use,
+                    area_km2 = excluded.area_km2,
+                    cx = excluded.cx,
+                    cy = excluded.cy,
+                    production = excluded.production,
+                    attraction = excluded.attraction,
+                    geometry_wkt = excluded.geometry_wkt,
+                    geometry_json = excluded.geometry_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    int(zone_id),
+                    str(name or f"Zone_{zone_id}"),
+                    "external" if str(zone_type).lower() == "external" else "internal",
+                    str(land_use or ""),
+                    max(0.0, float(area_km2)),
+                    float(cx),
+                    float(cy),
+                    float(production),
+                    float(attraction),
+                    wkt,
+                    gjson,
+                    now,
+                ),
+            )
+
+    def upsert_link(
+        self,
+        link_id: str | int,
+        a_node: int,
+        b_node: int,
+        *,
+        direction: int = 0,
+        klass: str = "Road",
+        lanes: int = 2,
+        speed_kmh: float = 40.0,
+        capacity: float = 1000.0,
+        length_m: float | None = None,
+        free_flow_time_min: float | None = None,
+        bpr_alpha: float = 0.15,
+        bpr_beta: float = 4.0,
+        is_connector: bool = False,
+        points: list[list[float]] | None = None,
+    ) -> None:
+        now = _utc_now()
+        if points and len(points) >= 2:
+            pts = [[float(p[0]), float(p[1])] for p in points]
+            if length_m is None:
+                length_m = sum(_haversine_m(pts[i - 1], pts[i]) for i in range(1, len(pts)))
+        else:
+            row_a = self.conn.execute("SELECT x, y FROM nodes WHERE node_id = ?", (int(a_node),)).fetchone()
+            row_b = self.conn.execute("SELECT x, y FROM nodes WHERE node_id = ?", (int(b_node),)).fetchone()
+            if row_a and row_b:
+                pts = [[float(row_a["x"]), float(row_a["y"])], [float(row_b["x"]), float(row_b["y"])]]
+                if length_m is None:
+                    length_m = _haversine_m(pts[0], pts[1])
+            else:
+                pts = []
+                if length_m is None:
+                    length_m = 100.0
+        length_m = max(float(length_m), 1.0)
+        wkt = _linestring_wkt(pts) if pts else ""
+        gjson = json.dumps(pts) if pts else ""
+        with self.conn:
+            self.conn.execute(
+                """
+                INSERT INTO links(
+                    link_id, a_node, b_node, direction, klass, lanes, speed_kmh, capacity,
+                    length_m, free_flow_time_min, bpr_alpha, bpr_beta, is_connector,
+                    geometry_wkt, geometry_json, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(link_id) DO UPDATE SET
+                    a_node = excluded.a_node,
+                    b_node = excluded.b_node,
+                    direction = excluded.direction,
+                    klass = excluded.klass,
+                    lanes = excluded.lanes,
+                    speed_kmh = excluded.speed_kmh,
+                    capacity = excluded.capacity,
+                    length_m = excluded.length_m,
+                    free_flow_time_min = excluded.free_flow_time_min,
+                    bpr_alpha = excluded.bpr_alpha,
+                    bpr_beta = excluded.bpr_beta,
+                    is_connector = excluded.is_connector,
+                    geometry_wkt = excluded.geometry_wkt,
+                    geometry_json = excluded.geometry_json,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    str(link_id),
+                    int(a_node),
+                    int(b_node),
+                    int(direction),
+                    str(klass or "Road"),
+                    max(1, int(lanes)),
+                    float(speed_kmh),
+                    float(capacity),
+                    float(length_m),
+                    float(free_flow_time_min) if free_flow_time_min not in (None, "") else None,
+                    float(bpr_alpha),
+                    float(bpr_beta),
+                    1 if is_connector else 0,
+                    wkt,
+                    gjson,
+                    now,
+                ),
+            )
+
+    def add_connector(
+        self,
+        zone_id: int,
+        to_node: int,
+        *,
+        link_id: str | int = "",
+        target_klass: str = "Road",
+        length_m: float | None = None,
+        speed_kmh: float = 20.0,
+        capacity: float = 1500.0,
+        penalty_min: float = 0.0,
+        is_external: bool = False,
+    ) -> int:
+        now = _utc_now()
+        zrow = self.conn.execute("SELECT cx, cy, zone_type FROM zones WHERE zone_id = ?", (int(zone_id),)).fetchone()
+        nrow = self.conn.execute("SELECT x, y FROM nodes WHERE node_id = ?", (int(to_node),)).fetchone()
+        wkt = ""
+        if zrow and nrow:
+            p1 = (float(zrow["cx"]), float(zrow["cy"]))
+            p2 = (float(nrow["x"]), float(nrow["y"]))
+            wkt = _linestring_wkt([p1, p2])
+            if length_m is None:
+                length_m = _haversine_m(p1, p2)
+            if zrow["zone_type"] == "external":
+                is_external = True
+        length_m = max(float(length_m if length_m is not None else 100.0), 1.0)
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT INTO connectors(
+                    zone_id, to_node, link_id, target_klass, length_m, speed_kmh,
+                    capacity, penalty_min, is_external, geometry_wkt, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    int(zone_id),
+                    int(to_node),
+                    str(link_id or ""),
+                    str(target_klass or "Road"),
+                    float(length_m),
+                    float(speed_kmh),
+                    float(capacity),
+                    float(penalty_min),
+                    1 if is_external else 0,
+                    wkt,
+                    now,
+                ),
+            )
+            return int(cur.lastrowid)
+
+    # ------------------------------------------------------------------ Import / Export
+
+    def import_bundle(
+        self,
+        bundle,
+        *,
+        default_alpha: float = 0.15,
+        default_beta: float = 4.0,
+        connector_speed: float = 20.0,
+        connector_capacity: float = 1500.0,
+        connector_penalty_min: float = 0.0,
+        first_thru_node: int = 1,
+    ) -> dict[str, Any]:
+        """Persist a canonical `engine.schema.NetworkBundle` into SQLite inside one transaction."""
+        now = _utc_now()
+        with self.conn:
+            for nid in sorted(bundle.nodes):
+                n = bundle.nodes[nid]
+                is_thru = 0 if (first_thru_node > 1 and nid < first_thru_node) else (1 if n.is_thru else 0)
+                self.conn.execute(
+                    """
+                    INSERT INTO nodes(node_id, x, y, is_centroid, is_external, is_thru, zone_id, name, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(node_id) DO UPDATE SET x=excluded.x, y=excluded.y, is_thru=excluded.is_thru, updated_at=excluded.updated_at
+                    """,
+                    (nid, n.x, n.y, 1 if n.is_centroid else 0, 1 if n.is_external else 0, is_thru, n.zone_id, n.name, now),
+                )
+            for lk in bundle.links:
+                a_val = float(lk.bpr_alpha) if lk.bpr_alpha is not None else float(default_alpha)
+                b_val = float(lk.bpr_beta) if lk.bpr_beta is not None else float(default_beta)
+                self.conn.execute(
+                    """
+                    INSERT INTO links(
+                        link_id, a_node, b_node, direction, klass, lanes, speed_kmh, capacity,
+                        length_m, free_flow_time_min, bpr_alpha, bpr_beta, is_connector,
+                        geometry_wkt, geometry_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                    ON CONFLICT(link_id) DO UPDATE SET
+                        a_node=excluded.a_node, b_node=excluded.b_node, direction=excluded.direction,
+                        klass=excluded.klass, lanes=excluded.lanes, speed_kmh=excluded.speed_kmh,
+                        capacity=excluded.capacity, length_m=excluded.length_m,
+                        free_flow_time_min=excluded.free_flow_time_min,
+                        bpr_alpha=excluded.bpr_alpha, bpr_beta=excluded.bpr_beta,
+                        geometry_wkt=excluded.geometry_wkt, geometry_json=excluded.geometry_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        lk.link_id, lk.a_node, lk.b_node, 1 if lk.one_way else 0, lk.raw_klass,
+                        max(1, lk.lanes), max(lk.speed_kmh, 1.0), max(lk.capacity, 1.0),
+                        max(lk.length_m, 1.0), lk.free_flow_time_min, max(a_val, 0.0), max(b_val, 0.1),
+                        _linestring_wkt(lk.points), json.dumps(lk.points), now,
+                    ),
+                )
+
+            zones_inserted = 0
+            for z in bundle.zones:
+                self.conn.execute(
+                    """
+                    INSERT INTO zones(
+                        zone_id, name, zone_type, land_use, area_km2, cx, cy,
+                        production, attraction, geometry_wkt, geometry_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(zone_id) DO UPDATE SET
+                        name=excluded.name, zone_type=excluded.zone_type, area_km2=excluded.area_km2,
+                        cx=excluded.cx, cy=excluded.cy, geometry_wkt=excluded.geometry_wkt,
+                        geometry_json=excluded.geometry_json, updated_at=excluded.updated_at
+                    """,
+                    (
+                        z.zone_id, z.name or f"Zone_{z.zone_id}", z.zone_type, z.land_use,
+                        max(0.0, z.area_km2), z.cx, z.cy, z.production, z.attraction,
+                        _polygon_wkt(z.ring) if z.ring else "", json.dumps(z.ring) if z.ring else "", now,
+                    ),
+                )
+                zones_inserted += 1
+
+            conns_inserted = 0
+            for c in bundle.connectors:
+                zrow = self.conn.execute("SELECT cx, cy, zone_type FROM zones WHERE zone_id = ?", (c.zone_id,)).fetchone()
+                if not zrow or c.to_node not in bundle.nodes:
+                    continue
+                n = bundle.nodes[c.to_node]
+                dist_m = max(_haversine_m((float(zrow["cx"]), float(zrow["cy"])), (n.x, n.y)), 1.0)
+                is_ext = bool(c.is_external) or (zrow["zone_type"] == "external")
+                self.conn.execute(
+                    """
+                    INSERT INTO connectors(
+                        zone_id, to_node, link_id, target_klass, length_m, speed_kmh,
+                        capacity, penalty_min, is_external, geometry_wkt, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        c.zone_id, c.to_node, c.link_id, c.raw_target_klass, dist_m,
+                        float(connector_speed), float(connector_capacity), float(connector_penalty_min),
+                        1 if is_ext else 0, _linestring_wkt([(float(zrow["cx"]), float(zrow["cy"])), (n.x, n.y)]), now,
+                    ),
+                )
+                conns_inserted += 1
+
+            self.conn.execute(
+                "INSERT INTO project_meta(key, value) VALUES ('first_thru_node', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (str(int(first_thru_node)),),
+            )
+            self.conn.execute(
+                "INSERT INTO project_meta(key, value) VALUES ('explicit_topology', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                ("1" if bundle.explicit_topology else "0",),
+            )
+
+        return {
+            "ok": True,
+            "db_path": self.db_path,
+            "nodes": len(bundle.nodes),
+            "links": len(bundle.links),
+            "zones": zones_inserted,
+            "connectors": conns_inserted,
+            "explicit_topology": bundle.explicit_topology,
+        }
+
+    def import_from_network_and_taz(
+        self,
+        network_path: str | None = None,
+        taz_path: str | None = None,
+        *,
+        one_way: bool = False,
+        default_speed: float = 40.0,
+        default_capacity: float = 1000.0,
+        default_alpha: float = 0.15,
+        default_beta: float = 4.0,
+        connector_speed: float = 20.0,
+        connector_capacity: float = 1500.0,
+        connector_penalty_min: float = 0.0,
+        first_thru_node: int = 1,
+    ) -> dict[str, Any]:
+        """Load JSON/GeoJSON/GMNS network + optional make_taz JSON bundle into SQLite via canonical `load_network`."""
+        from .schema import load_network
+
+        src = network_path if network_path else taz_path
+        if not src:
+            raise ValueError("network_path or taz_path is required")
+        bundle = load_network(
+            src,
+            taz_source=taz_path if network_path else None,
+            default_speed=default_speed,
+            default_capacity=default_capacity,
+            one_way=one_way,
+        )
+        return self.import_bundle(
+            bundle,
+            default_alpha=default_alpha,
+            default_beta=default_beta,
+            connector_speed=connector_speed,
+            connector_capacity=connector_capacity,
+            connector_penalty_min=connector_penalty_min,
+            first_thru_node=first_thru_node,
+        )
+
+    # ------------------------------------------------------------------ Graph & Persistence
+
+    def to_csr_graph(self, *, first_thru_node: int | None = None):
+        """Construct an in-memory CSRGraph directly from SQLite tables (zero JSON roundtrip)."""
+        from .graph import CSRGraph
+
+        if first_thru_node is None:
+            first_thru_node = int(self.get_meta("first_thru_node", "1"))
+
+        node_rows = self.conn.execute("SELECT node_id, x, y, is_thru FROM nodes ORDER BY node_id").fetchall()
+        link_rows = self.conn.execute(
+            """
+            SELECT link_id, a_node, b_node, direction, klass, speed_kmh, capacity,
+                   length_m, free_flow_time_min, bpr_alpha, bpr_beta
+            FROM links WHERE is_connector = 0 ORDER BY rowid
+            """
+        ).fetchall()
+        zone_rows = self.conn.execute("SELECT zone_id, zone_type, cx, cy FROM zones ORDER BY zone_id").fetchall()
+        conn_rows = self.conn.execute(
+            """
+            SELECT connector_id, zone_id, to_node, link_id, target_klass,
+                   length_m, speed_kmh, capacity, penalty_min, is_external
+            FROM connectors ORDER BY connector_id
+            """
+        ).fetchall()
+
+        node_keys = [("node", int(r["node_id"])) for r in node_rows]
+        thru_flags = {
+            ("node", int(r["node_id"])): bool(r["is_thru"]) and int(r["node_id"]) >= int(first_thru_node)
+            for r in node_rows
+        }
+        for z in zone_rows:
+            zk = ("zone", int(z["zone_id"]))
+            node_keys.append(zk)
+            thru_flags[zk] = False
+
+        edges: list[dict[str, Any]] = []
+        for r in link_rows:
+            if r["free_flow_time_min"] is not None:
+                t0_sec = float(r["free_flow_time_min"]) * 60.0
+            else:
+                t0_sec = float(r["length_m"]) / (float(r["speed_kmh"]) * 1000.0 / 3600.0)
+            direction = int(r["direction"])
+            u = ("node", int(r["a_node"]))
+            v = ("node", int(r["b_node"]))
+            if direction == -1:
+                u, v = v, u
+            edges.append({
+                "link_id": str(r["link_id"]),
+                "u": u,
+                "v": v,
+                "one_way": direction != 0,
+                "t0_sec": max(t0_sec, 1e-6),
+                "capacity": float(r["capacity"]),
+                "alpha": float(r["bpr_alpha"]),
+                "beta": float(r["bpr_beta"]),
+                "klass": str(r["klass"]),
+                "length_m": float(r["length_m"]),
+                "is_connector": False,
+            })
+
+        for c in conn_rows:
+            zk = ("zone", int(c["zone_id"]))
+            rk = ("node", int(c["to_node"]))
+            t0_sec = float(c["length_m"]) / (float(c["speed_kmh"]) * 1000.0 / 3600.0) + float(c["penalty_min"]) * 60.0
+            edges.append({
+                "link_id": f"CONN_{c['connector_id']}",
+                "u": zk,
+                "v": rk,
+                "one_way": False,
+                "t0_sec": max(t0_sec, 1e-6),
+                "capacity": float(c["capacity"]),
+                "alpha": 0.0,
+                "beta": 1.0,
+                "klass": "connector",
+                "length_m": float(c["length_m"]),
+                "is_connector": True,
+                "zone_id": int(c["zone_id"]),
+            })
+
+        return CSRGraph.from_edges(node_keys, edges, thru_flags=thru_flags)
+
+    def save_assignment_result(self, run_name: str, result: dict[str, Any]) -> int:
+        """Persist assignment summary & link-level flows transactionally into SQLite."""
+        now = _utc_now()
+        flow_rows = result.get("link_records") or []
+        with self.conn:
+            cur = self.conn.execute(
+                """
+                INSERT INTO assignment_runs(
+                    run_name, method, backend, iterations, relative_gap, converged,
+                    total_flow, max_vc, elapsed_ms, metadata_json, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    str(run_name),
+                    str(result.get("method", "bfw")),
+                    str(result.get("backend", "unknown")),
+                    int(result.get("iterations", 0)),
+                    float(result.get("relative_gap", 0.0)),
+                    1 if result.get("converged", False) else 0,
+                    float(result.get("total_flow", 0.0)),
+                    float(result.get("max_vc", 0.0)),
+                    float(result.get("elapsed_ms", 0.0)),
+                    json.dumps({
+                        k: v for k, v in result.items()
+                        if k not in ("link_records", "edge_flows", "arc_flows")
+                    }, ensure_ascii=False),
+                    now,
+                ),
+            )
+            run_id = int(cur.lastrowid)
+            known_links = {
+                r["link_id"] for r in self.conn.execute("SELECT link_id FROM links").fetchall()
+            }
+            batch = []
+            for rec in flow_rows:
+                lid = str(rec["link_id"])
+                if lid not in known_links:
+                    continue
+                vc = float(rec["vc"])
+                los = (
+                    "A" if vc < 0.35 else "B" if vc < 0.55 else "C" if vc < 0.75
+                    else "D" if vc < 0.90 else "E" if vc < 1.0 else "F"
+                )
+                batch.append((
+                    run_id,
+                    lid,
+                    float(rec["flow_ab"]),
+                    float(rec["flow_ba"]),
+                    float(rec["flow_tot"]),
+                    vc,
+                    float(rec["congested_time_min"]),
+                    los,
+                ))
+            if batch:
+                self.conn.executemany(
+                    """
+                    INSERT INTO link_flows(run_id, link_id, flow_ab, flow_ba, flow_tot, vc, congested_time_min, los)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    batch,
+                )
+        return run_id
+
+    def validate_topology(self) -> dict[str, Any]:
+        """Run database-level relational & transport-topology audit."""
+        fk_violations = [dict(r) for r in self.conn.execute("PRAGMA foreign_key_check;").fetchall()]
+        orphan_nodes = [
+            int(r["node_id"])
+            for r in self.conn.execute(
+                """
+                SELECT n.node_id FROM nodes n
+                WHERE NOT EXISTS (SELECT 1 FROM links l WHERE l.a_node = n.node_id OR l.b_node = n.node_id)
+                  AND NOT EXISTS (SELECT 1 FROM connectors c WHERE c.to_node = n.node_id)
+                """
+            ).fetchall()
+        ]
+        disconnected_zones = [
+            int(r["zone_id"])
+            for r in self.conn.execute(
+                """
+                SELECT z.zone_id FROM zones z
+                WHERE NOT EXISTS (SELECT 1 FROM connectors c WHERE c.zone_id = z.zone_id)
+                """
+            ).fetchall()
+        ]
+        counts = {
+            tbl: int(self.conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0])
+            for tbl in ("nodes", "links", "zones", "connectors", "assignment_runs")
+        }
+        return {
+            "ok": len(fk_violations) == 0 and len(disconnected_zones) == 0,
+            "foreign_key_violations": fk_violations,
+            "orphan_nodes": orphan_nodes,
+            "disconnected_zones": disconnected_zones,
+            "counts": counts,
+            "schema_version": self.get_meta("schema_version"),
+        }
+
+    def summary(self) -> dict[str, Any]:
+        val = self.validate_topology()
+        return {
+            "db_path": self.db_path,
+            "schema_version": val["schema_version"],
+            "counts": val["counts"],
+            "ok": val["ok"],
+            "orphan_nodes": len(val["orphan_nodes"]),
+            "disconnected_zones": len(val["disconnected_zones"]),
+        }

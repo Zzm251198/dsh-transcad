@@ -30,10 +30,13 @@ jobs:
 
       - name: Compile Python
         run: |
-          python -m py_compile lib/probe.py lib/deliver.py server/server.py server/selftest.py scripts/_staging.py scripts/analysis_shortest_path.py scripts/eval_dataset.py scripts/fit_plugin_params.py scripts/json_to_shp.py scripts/make_routes.py scripts/make_taz.py scripts/style_overlay.py
+          python -m py_compile lib/probe.py lib/deliver.py server/__init__.py server/context.py server/registry.py server/server.py server/selftest.py server/driver/__init__.py server/driver/com.py server/driver/media.py server/driver/ui.py server/driver/helpers.py server/tools/__init__.py server/tools/plan.py server/tools/session.py server/tools/map_layers.py server/tools/matrix.py server/tools/modeling.py server/tools/cartography.py engine/__init__.py engine/staging.py engine/schema.py engine/features.py engine/network_builder.py engine/demand.py engine/dta.py engine/project.py engine/omx.py engine/graph.py engine/assignment.py engine/taz.py engine/pipeline.py scripts/_staging.py scripts/analysis_shortest_path.py scripts/eval_dataset.py scripts/fit_plugin_params.py scripts/json_to_shp.py scripts/make_routes.py scripts/make_taz.py scripts/style_overlay.py
 
       - name: Dry-run npm pack
         run: npm pack --dry-run
+
+      - name: Run Python unit tests
+        run: python -m unittest discover -s test -p "test_*.py" -v
 
       - name: Run offline contract tests
         env:

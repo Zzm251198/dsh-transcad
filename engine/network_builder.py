@@ -1,0 +1,444 @@
+#!/usr/bin/env python
+"""P1a: Transport network topology cleaner, intersection consolidator & engineering attribute inferencer.
+
+Inspired by `osm2gmns` topology hygiene while remaining completely source-agnostic over the
+canonical `engine.schema.NetworkBundle` (GeoJSON, legacy JSON, TransCAD .dbd/.shp, GMNS, SQLite):
+
+Deterministic operators (composable in `build_clean_network`):
+1. `infer_missing_attributes`: fill missing/invalid lanes, speed_kmh, capacity, bpr_alpha, bpr_beta
+   using canonical `RoadClass` engineering defaults and optional density profile.
+2. `split_planar_intersections`: split crossing/T-junction planar links while explicitly protecting
+   grade-separated links (`Bridge` / `Tunnel` / differing `z_level` tags) from false splits.
+3. `prune_dangling_stubs`: trim isolated dead-end capillary stubs shorter than `min_stub_m`
+   (default 15m) that arise from raster vectorization or map digitization jitter.
+4. `consolidate_complex_intersections`: merge tightly clustered intersection nodes within
+   `consolidate_radius_m` (e.g. dual-carriageway 4-node micro-diamonds) into a single logical
+   intersection node, preventing artificial micro-slivers during TAZ polygonization.
+"""
+from __future__ import annotations
+
+import copy
+import math
+from typing import Any
+
+from .features import load_profile
+from .schema import (
+    LinkRecord,
+    NetworkBundle,
+    NodeRecord,
+    RoadClass,
+    _haversine_m,
+    _polyline_length_m,
+    normalize_road_class,
+    road_class_defaults,
+)
+
+_DEFAULT_BPR_BY_RC: dict[RoadClass, tuple[float, float]] = {
+    RoadClass.EXPRESSWAY: (0.15, 4.0),
+    RoadClass.ARTERIAL: (0.15, 4.0),
+    RoadClass.BRIDGE: (0.25, 4.5),
+    RoadClass.COLLECTOR: (0.15, 3.5),
+    RoadClass.LOCAL: (0.10, 3.0),
+    RoadClass.CONNECTOR: (0.0, 1.0),
+    RoadClass.OTHER: (0.15, 4.0),
+}
+
+
+def _link_z_level(lk: LinkRecord) -> int:
+    if lk.extra and lk.extra.get("z_level") is not None:
+        try:
+            return int(lk.extra["z_level"])
+        except (TypeError, ValueError):
+            pass
+    rk = (lk.raw_klass or "").lower()
+    if lk.road_class == RoadClass.BRIDGE or any(t in rk for t in ("bridge", "viaduct", "overpass", "桥", "高架")):
+        return 1
+    if any(t in rk for t in ("tunnel", "underpass", "隧道", "下穿")):
+        return -1
+    return 0
+
+
+def _seg_intersection_2d(
+    a: tuple[float, float],
+    b: tuple[float, float],
+    c: tuple[float, float],
+    d: tuple[float, float],
+    eps: float = 1e-9,
+) -> tuple[float, float, float, float] | None:
+    """Return `(ix, iy, t_ab, t_cd)` if segments AB and CD properly intersect inside (0,1)."""
+    ax, ay = a
+    bx, by = b
+    cx, cy = c
+    dx, dy = d
+    r_x, r_y = bx - ax, by - ay
+    s_x, s_y = dx - cx, dy - cy
+    denom = r_x * s_y - r_y * s_x
+    if abs(denom) < 1e-18:
+        return None
+    qp_x, qp_y = cx - ax, cy - ay
+    t = (qp_x * s_y - qp_y * s_x) / denom
+    u = (qp_x * r_y - qp_y * r_x) / denom
+    if eps < t < 1.0 - eps and eps < u < 1.0 - eps:
+        return (ax + t * r_x, ay + t * r_y, t, u)
+    return None
+
+
+def infer_missing_attributes(
+    bundle: NetworkBundle,
+    *,
+    profile: str | dict[str, Any] | None = None,
+) -> tuple[NetworkBundle, dict[str, int]]:
+    """Fill missing/invalid lanes, speed, capacity, and class-specific BPR parameters."""
+    prof = load_profile(profile) if isinstance(profile, str) else profile
+    prof_bpr = (prof or {}).get("bpr_by_class") or {}
+    prof_bpr_norm: dict[RoadClass, dict[str, Any]] = {}
+    for k, v in prof_bpr.items():
+        if isinstance(v, dict):
+            prof_bpr_norm[normalize_road_class(k)] = v
+
+    out = copy.deepcopy(bundle)
+    filled = {"speed": 0, "capacity": 0, "bpr": 0, "lanes": 0}
+    for lk in out.links:
+        rc = normalize_road_class(lk.raw_klass if lk.road_class == RoadClass.OTHER else lk.road_class)
+        lk.road_class = rc
+        d_lanes, d_spd, d_cap = road_class_defaults(rc)
+        pcfg = prof_bpr_norm.get(rc) or {}
+
+        if lk.lanes <= 0:
+            lk.lanes = d_lanes
+            filled["lanes"] += 1
+        if lk.speed_kmh <= 0:
+            lk.speed_kmh = float(pcfg.get("speed_kmh") or d_spd)
+            filled["speed"] += 1
+        if lk.capacity <= 0:
+            cap_lane = float(pcfg.get("cap_per_lane") or 0.0)
+            lk.capacity = cap_lane * lk.lanes if cap_lane > 0 else d_cap
+            filled["capacity"] += 1
+        if lk.bpr_alpha is None or lk.bpr_beta is None:
+            da, db = _DEFAULT_BPR_BY_RC.get(rc, (0.15, 4.0))
+            if lk.bpr_alpha is None:
+                lk.bpr_alpha = float(pcfg.get("alpha", da))
+            if lk.bpr_beta is None:
+                lk.bpr_beta = float(pcfg.get("beta", db))
+            filled["bpr"] += 1
+        if lk.length_m <= 0 and len(lk.points) >= 2:
+            lk.length_m = _polyline_length_m(lk.points)
+    return out, filled
+
+
+def split_planar_intersections(
+    bundle: NetworkBundle,
+    *,
+    protect_grade_separated: bool = True,
+) -> tuple[NetworkBundle, dict[str, int]]:
+    """Split crossing planar links at their geometric intersections while protecting bridges/tunnels."""
+    out = copy.deepcopy(bundle)
+    n_links = len(out.links)
+    if n_links < 2:
+        return out, {"intersections_created": 0, "protected_crossings": 0}
+
+    # Precompute link bounding boxes & z-levels
+    bboxes: list[tuple[float, float, float, float]] = []
+    z_levels: list[int] = []
+    for lk in out.links:
+        xs = [p[0] for p in lk.points]
+        ys = [p[1] for p in lk.points]
+        bboxes.append((min(xs), min(ys), max(xs), max(ys)))
+        z_levels.append(_link_z_level(lk))
+
+    # Map link_idx -> list of (seg_idx, t_on_seg, ix, iy)
+    splits: dict[int, list[tuple[int, float, float, float]]] = {}
+    protected = 0
+    inter_coords: list[tuple[float, float]] = []
+
+    for i in range(n_links):
+        bi = bboxes[i]
+        pts_i = out.links[i].points
+        for j in range(i + 1, n_links):
+            bj = bboxes[j]
+            if bi[2] < bj[0] or bj[2] < bi[0] or bi[3] < bj[1] or bj[3] < bi[1]:
+                continue
+            if protect_grade_separated and z_levels[i] != z_levels[j]:
+                # Count as protected grade-separated crossing if segments actually cross
+                crossed = False
+                pts_j = out.links[j].points
+                for si in range(len(pts_i) - 1):
+                    for sj in range(len(pts_j) - 1):
+                        if _seg_intersection_2d(tuple(pts_i[si]), tuple(pts_i[si + 1]), tuple(pts_j[sj]), tuple(pts_j[sj + 1])):
+                            crossed = True
+                            break
+                    if crossed:
+                        break
+                if crossed:
+                    protected += 1
+                continue
+
+            pts_j = out.links[j].points
+            for si in range(len(pts_i) - 1):
+                a, b = (pts_i[si][0], pts_i[si][1]), (pts_i[si + 1][0], pts_i[si + 1][1])
+                for sj in range(len(pts_j) - 1):
+                    c, d = (pts_j[sj][0], pts_j[sj][1]), (pts_j[sj + 1][0], pts_j[sj + 1][1])
+                    hit = _seg_intersection_2d(a, b, c, d)
+                    if hit is not None:
+                        ix, iy, t_i, t_j = hit
+                        splits.setdefault(i, []).append((si, t_i, ix, iy))
+                        splits.setdefault(j, []).append((sj, t_j, ix, iy))
+                        inter_coords.append((ix, iy))
+
+    if not splits:
+        return out, {"intersections_created": 0, "protected_crossings": protected}
+
+    # Assign node IDs for new intersection coordinates
+    next_nid = (max(out.nodes.keys()) + 1) if out.nodes else 1
+    coord_node: dict[tuple[float, float], int] = {
+        (round(n.x, 6), round(n.y, 6)): nid for nid, n in out.nodes.items()
+    }
+
+    def _get_or_make_node(x: float, y: float) -> int:
+        nonlocal next_nid
+        k = (round(x, 6), round(y, 6))
+        if k not in coord_node:
+            nid = next_nid
+            next_nid += 1
+            coord_node[k] = nid
+            out.nodes[nid] = NodeRecord(node_id=nid, x=x, y=y, is_thru=True)
+        return coord_node[k]
+
+    new_links: list[LinkRecord] = []
+    for idx, lk in enumerate(out.links):
+        if idx not in splits:
+            new_links.append(lk)
+            continue
+        pts = lk.points
+        seg_hits: dict[int, list[tuple[float, float, float]]] = {}
+        for si, t_val, ix, iy in splits[idx]:
+            seg_hits.setdefault(si, []).append((t_val, ix, iy))
+
+        # Walk original polyline and emit sub-links between consecutive cut points
+        pieces: list[tuple[int, int, list[list[float]]]] = []
+        cur_u = lk.a_node
+        cur_pts: list[list[float]] = [list(pts[0])]
+        for si in range(len(pts) - 1):
+            hits_here = sorted(seg_hits.get(si, []), key=lambda h: h[0])
+            for _t, ix, iy in hits_here:
+                cut_nid = _get_or_make_node(ix, iy)
+                cur_pts.append([ix, iy])
+                if cut_nid != cur_u:
+                    pieces.append((cur_u, cut_nid, cur_pts))
+                    cur_u = cut_nid
+                    cur_pts = [[ix, iy]]
+            cur_pts.append(list(pts[si + 1]))
+        if lk.b_node != cur_u and len(cur_pts) >= 2:
+            pieces.append((cur_u, lk.b_node, cur_pts))
+
+        total_len = max(lk.length_m, 1.0)
+        for p_i, (u_id, v_id, p_pts) in enumerate(pieces, start=1):
+            plen = _polyline_length_m(p_pts)
+            sub_fft = (lk.free_flow_time_min * (plen / total_len)) if lk.free_flow_time_min is not None else None
+            new_links.append(LinkRecord(
+                link_id=f"{lk.link_id}_s{p_i}",
+                a_node=u_id,
+                b_node=v_id,
+                points=p_pts,
+                road_class=lk.road_class,
+                raw_klass=lk.raw_klass,
+                lanes=lk.lanes,
+                speed_kmh=lk.speed_kmh,
+                capacity=lk.capacity,
+                length_m=plen,
+                free_flow_time_min=sub_fft,
+                one_way=lk.one_way,
+                bpr_alpha=lk.bpr_alpha,
+                bpr_beta=lk.bpr_beta,
+                extra=dict(lk.extra),
+            ))
+
+    out.links = new_links
+    out.explicit_topology = True
+    return out, {
+        "intersections_created": len({(round(x, 6), round(y, 6)) for x, y in inter_coords}),
+        "protected_crossings": protected,
+    }
+
+
+def prune_dangling_stubs(
+    bundle: NetworkBundle,
+    *,
+    min_stub_m: float = 15.0,
+) -> tuple[NetworkBundle, int]:
+    """Iteratively prune degree-1 dead-end capillary stubs shorter than `min_stub_m`."""
+    out = copy.deepcopy(bundle)
+    if min_stub_m <= 0.0 or not out.links:
+        return out, 0
+
+    pruned = 0
+    while True:
+        deg: dict[int, int] = {}
+        for lk in out.links:
+            deg[lk.a_node] = deg.get(lk.a_node, 0) + 1
+            deg[lk.b_node] = deg.get(lk.b_node, 0) + 1
+        kept: list[LinkRecord] = []
+        removed_this_pass = 0
+        for lk in out.links:
+            is_dangling = (deg.get(lk.a_node, 0) <= 1) or (deg.get(lk.b_node, 0) <= 1)
+            if is_dangling and lk.length_m < min_stub_m:
+                removed_this_pass += 1
+            else:
+                kept.append(lk)
+        out.links = kept
+        pruned += removed_this_pass
+        if removed_this_pass == 0:
+            break
+
+    # Remove newly orphaned nodes (preserving zone-linked nodes)
+    used_nodes = {lk.a_node for lk in out.links} | {lk.b_node for lk in out.links}
+    for c in out.connectors:
+        used_nodes.add(c.to_node)
+    out.nodes = {
+        nid: n for nid, n in out.nodes.items()
+        if nid in used_nodes or n.is_centroid or n.zone_id is not None
+    }
+    return out, pruned
+
+
+def consolidate_complex_intersections(
+    bundle: NetworkBundle,
+    *,
+    radius_m: float = 25.0,
+) -> tuple[NetworkBundle, dict[str, int]]:
+    """Merge tightly clustered intersection nodes within `radius_m` (e.g. dual-carriageway micro-diamonds).
+
+    Uses single-linkage connected components over nodes separated by <= `radius_m` (skipping
+    centroid/external/non-thru nodes so TAZ portals remain intact). Drops collapsed self-loops.
+    """
+    out = copy.deepcopy(bundle)
+    if radius_m <= 0.0 or len(out.nodes) < 2:
+        return out, {"clusters_merged": 0, "nodes_removed": 0, "micro_links_dropped": 0}
+
+    eligible = [
+        nid for nid, n in sorted(out.nodes.items())
+        if n.is_thru and not n.is_centroid and not n.is_external
+    ]
+    parent: dict[int, int] = {nid: nid for nid in eligible}
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    def _union(a: int, b: int) -> None:
+        ra, rb = _find(a), _find(b)
+        if ra != rb:
+            if ra < rb:
+                parent[rb] = ra
+            else:
+                parent[ra] = rb
+
+    # Spatial grid hashing for O(N) pair discovery
+    cell_deg = max(radius_m / 111000.0, 1e-6)
+    grid: dict[tuple[int, int], list[int]] = {}
+    for nid in eligible:
+        n = out.nodes[nid]
+        gx, gy = int(math.floor(n.x / cell_deg)), int(math.floor(n.y / cell_deg))
+        grid.setdefault((gx, gy), []).append(nid)
+
+    for (gx, gy), bucket in grid.items():
+        neighbors = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                neighbors.extend(grid.get((gx + dx, gy + dy), []))
+        for u in bucket:
+            nu = out.nodes[u]
+            for v in neighbors:
+                if v <= u:
+                    continue
+                nv = out.nodes[v]
+                if _haversine_m((nu.x, nu.y), (nv.x, nv.y)) <= radius_m:
+                    _union(u, v)
+
+    clusters: dict[int, list[int]] = {}
+    for nid in eligible:
+        clusters.setdefault(_find(nid), []).append(nid)
+
+    remap: dict[int, int] = {}
+    merged_clusters = 0
+    nodes_removed = 0
+    for root, members in clusters.items():
+        if len(members) <= 1:
+            continue
+        merged_clusters += 1
+        cx = sum(out.nodes[m].x for m in members) / len(members)
+        cy = sum(out.nodes[m].y for m in members) / len(members)
+        out.nodes[root].x = cx
+        out.nodes[root].y = cy
+        for m in members:
+            remap[m] = root
+            if m != root:
+                out.nodes.pop(m, None)
+                nodes_removed += 1
+
+    if not remap:
+        return out, {"clusters_merged": 0, "nodes_removed": 0, "micro_links_dropped": 0}
+
+    kept_links: list[LinkRecord] = []
+    dropped = 0
+    for lk in out.links:
+        na = remap.get(lk.a_node, lk.a_node)
+        nb = remap.get(lk.b_node, lk.b_node)
+        if na == nb:
+            dropped += 1
+            continue
+        lk.a_node = na
+        lk.b_node = nb
+        if lk.points:
+            lk.points[0] = [out.nodes[na].x, out.nodes[na].y]
+            lk.points[-1] = [out.nodes[nb].x, out.nodes[nb].y]
+            lk.length_m = _polyline_length_m(lk.points)
+        kept_links.append(lk)
+    out.links = kept_links
+
+    for c in out.connectors:
+        c.to_node = remap.get(c.to_node, c.to_node)
+        if c.to_node in out.nodes:
+            c.to_pt = [out.nodes[c.to_node].x, out.nodes[c.to_node].y]
+
+    return out, {
+        "clusters_merged": merged_clusters,
+        "nodes_removed": nodes_removed,
+        "micro_links_dropped": dropped,
+    }
+
+
+def build_clean_network(
+    bundle: NetworkBundle,
+    *,
+    profile: str | dict[str, Any] | None = None,
+    split_intersections: bool = True,
+    protect_grade_separated: bool = True,
+    min_stub_m: float = 15.0,
+    consolidate_radius_m: float = 0.0,
+) -> tuple[NetworkBundle, dict[str, Any]]:
+    """Run the full deterministic network hygiene pipeline over a canonical NetworkBundle."""
+    in_counts = {"nodes": len(bundle.nodes), "links": len(bundle.links)}
+    cur, attr_stats = infer_missing_attributes(bundle, profile=profile)
+    split_stats = {"intersections_created": 0, "protected_crossings": 0}
+    if split_intersections:
+        cur, split_stats = split_planar_intersections(cur, protect_grade_separated=protect_grade_separated)
+    stubs_pruned = 0
+    if min_stub_m > 0.0:
+        cur, stubs_pruned = prune_dangling_stubs(cur, min_stub_m=min_stub_m)
+    cons_stats = {"clusters_merged": 0, "nodes_removed": 0, "micro_links_dropped": 0}
+    if consolidate_radius_m > 0.0:
+        cur, cons_stats = consolidate_complex_intersections(cur, radius_m=consolidate_radius_m)
+
+    report = {
+        "ok": True,
+        "before": in_counts,
+        "after": {"nodes": len(cur.nodes), "links": len(cur.links)},
+        "attributes_inferred": attr_stats,
+        "intersections": split_stats,
+        "stubs_pruned": stubs_pruned,
+        "consolidation": cons_stats,
+    }
+    return cur, report

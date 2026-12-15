@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const mode = (process.argv[2] || "full").toLowerCase();
-const expected = mode === "search" ? 4 : 53;
+const expected = mode === "search" ? 4 : 54;
 
 const child = spawn(process.execPath, [path.join(root, "bin", "dsh-transcad.mjs"), "serve"], {
   stdio: ["pipe", "pipe", "pipe"],

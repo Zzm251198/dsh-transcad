@@ -15,6 +15,7 @@ test("package.json files whitelist includes all runtime dependencies", () => {
     "bin/",
     "lib/",
     "server/",
+    "engine/",
     "scripts/",
     "skills/",
     "gisdk/tc_lib.rsc",

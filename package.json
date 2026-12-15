@@ -1,7 +1,7 @@
 {
   "name": "dsh-transcad",
-  "version": "0.30.0",
-  "description": "Cross-host (dsh / Antigravity / Codex / MCP) automation plugin for TransCAD 6.0: GISDK COM + macro driver (53 tools, optional 4-tool Discovery mode), hierarchical TAZ cutting & interactive edits (merge/split/rewire), unified TAZ-OD(.csv/.mtx)-Fratar-class-BPR UE pipeline with anomaly diagnostics, FFB CSV export, pixel-verified plan runner, and an offline 3-state delivery gate.",
+  "version": "0.31.0",
+  "description": "Cross-host (dsh / Antigravity / Codex / MCP) automation plugin for TransCAD 6.0: modular 54-tool MCP server (optional 4-tool Discovery + COM STA worker + safe-mode & strict workdir sandbox), in-process AequilibraE/GMNS backend (SQLite topological triggers, OMX v0.2 matrices, CSR + Bi-conjugate Frank-Wolfe BFW, 4-step gravity demand, Time-Sliced Quasi-DTA, Select-Link), hierarchical TAZ & contract-checked learned scorers, FFB CSV export, and offline 3-state delivery gate.",
   "homepage": "https://github.com/Zzm251198/dsh-transcad",
   "repository": {
     "type": "git",
@@ -42,6 +42,7 @@
     "bin/",
     "lib/",
     "server/",
+    "engine/",
     "scripts/",
     "profiles/",
     "skills/",
@@ -55,7 +56,8 @@
   ],
   "scripts": {
     "check": "node bin/dsh-transcad.mjs doctor",
-    "test": "node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs test/planner-regression.test.mjs",
+    "test": "node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs test/planner-regression.test.mjs test/engine-backend.test.mjs",
+    "test:py": "python -m unittest discover -s test -p \"test_*.py\" -v",
     "test:regression": "node --test test/planner-regression.test.mjs",
     "test:serve": "node test/serve-handshake.mjs full && node test/serve-handshake.mjs search",
     "deliver": "node bin/dsh-transcad.mjs deliver",

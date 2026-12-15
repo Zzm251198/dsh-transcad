@@ -16,27 +16,19 @@ import sys
 import numpy as np
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if REPO_ROOT not in sys.path:
+    sys.path.insert(0, REPO_ROOT)
+
+from engine.features import (  # noqa: E402
+    EDGE_FEATURE_NAMES,
+    NODE_FEATURE_NAMES,
+    build_feature_contract,
+    predict_logistic_prob,
+    sigmoid_array as sigmoid,
+)
+
 DEFAULT_DATASET = os.path.join(REPO_ROOT, "datasets", "param-fitting-v1")
 DEFAULT_PROFILES_DIR = os.path.join(REPO_ROOT, "profiles")
-
-EDGE_FEATURE_NAMES = [
-    "klass_rank",
-    "lanes",
-    "speed_kmh",
-    "capacity",
-    "length_km",
-    "degree_u",
-    "degree_v",
-    "dist_to_bbox_edge_ratio",
-]
-
-NODE_FEATURE_NAMES = [
-    "max_incident_klass_rank",
-    "min_incident_klass_rank",
-    "node_degree",
-    "dist_to_nearest_centroid_km",
-    "on_expressway",
-]
 
 
 # --------------------------------------------------------------------------- metrics
@@ -114,10 +106,6 @@ def fit_bpr_class(t0, vc, y_obs):
     return round(float(a), 4), round(float(b), 4)
 
 
-def sigmoid(z):
-    return 1.0 / (1.0 + np.exp(-np.clip(z, -35.0, 35.0)))
-
-
 def fit_logistic_l2(X, y, l2=0.1, lr=0.2, epochs=1500):
     """Standardized L2-regularized logistic regression via batch gradient descent."""
     X = np.asarray(X, dtype=np.float64)
@@ -143,19 +131,6 @@ def fit_logistic_l2(X, y, l2=0.1, lr=0.2, epochs=1500):
         "std": [round(float(v), 6) for v in std],
         "threshold": 0.5,
     }
-
-
-def predict_logistic_prob(X, model, hard_shield_col=None, hard_penalty=-100.0):
-    X = np.asarray(X, dtype=np.float64)
-    mean = np.array(model["mean"], dtype=np.float64)
-    std = np.array(model["std"], dtype=np.float64)
-    w = np.array(model["weights"], dtype=np.float64)
-    b = float(model["bias"])
-    Xs = (X - mean) / std
-    logits = Xs @ w + b
-    if hard_shield_col is not None:
-        logits = np.where(X[:, hard_shield_col] >= 0.5, logits + hard_penalty, logits)
-    return sigmoid(logits)
 
 
 def roc_auc(y_true, y_score):
@@ -337,6 +312,7 @@ def run_fitting(dataset_dir, profiles_dir):
         "edge_boundary_classifier": {
             "model_type": "logistic_regression_l2",
             "features": EDGE_FEATURE_NAMES,
+            **build_feature_contract(EDGE_FEATURE_NAMES),
             **edge_model,
             "train_metrics": edge_train_m,
             "loco_metrics": edge_loco_m,
@@ -344,6 +320,7 @@ def run_fitting(dataset_dir, profiles_dir):
         "connector_node_scorer": {
             "model_type": "logistic_regression_l2_with_expressway_shield",
             "features": NODE_FEATURE_NAMES,
+            **build_feature_contract(NODE_FEATURE_NAMES),
             **node_model,
             "train_metrics_shielded": node_train_shield_m,
             "loco_metrics_shielded": node_loco_shield_m,

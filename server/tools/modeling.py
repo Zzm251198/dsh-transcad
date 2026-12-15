@@ -1,0 +1,994 @@
+"""Transport modeling tools: in-process TAZ/UE/SQLite/OMX/BFW and vector network authoring."""
+
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import time
+from typing import Any
+
+from server.context import (
+    ANALYSIS,
+    GENERATOR,
+    GEOJSON_TO_SHP,
+    MAKE_TAZ,
+    REPO_ROOT,
+    WORKDIR,
+    resolve_path,
+)
+from server.driver.com import DRIVER, GisdkError, geofile_layout
+from server.driver.helpers import (
+    _require,
+    _run_py_script,
+    _validate_network_spec,
+    fail,
+)
+from server.registry import A, DEFAULT_REGISTRY, N, O, S
+from server.tools.map_layers import (
+    tool_add_layer,
+    tool_frame_layer,
+    tool_import_shapefile,
+    tool_open_map,
+    tool_save_map,
+)
+from server.tools.matrix import tool_export_table
+
+
+def _maybe_frame(map_name: str | None, layer_names: list[str], args: dict[str, Any]) -> dict[str, Any] | None:
+    """Move the window onto the layer that was just added.
+
+    Measured 2026-12-08: AddLayer leaves the window at the map's own scope, so exporting
+    right after drawing returns the basemap and none of the new geometry - 12 records,
+    rendering ok, and a byte-identical image. Framing the new layer is what puts it in the
+    picture. Callers can pass ``frame: false`` to keep the original scope.
+    """
+    if not map_name or not layer_names or args.get("frame") is False:
+        return None
+    try:
+        return tool_frame_layer({"layer": layer_names[-1]})
+    except GisdkError as exc:
+        return {"ok": False, "kind": exc.kind, "message": exc.message}
+
+
+@DEFAULT_REGISTRY.tool(
+    'tc_draw_network',
+    "Draw a route network from a JSON spec: compile it to shapefiles (one file set per value of split_by, so classes can be styled apart), import each set with ImportShapefile, and optionally stack the layers on a map. This is how geometry gets into TransCAD from code - the build has no direct drawing primitive.",
+    {
+            "type": "object",
+            "properties": {
+                "spec": S("network JSON: {nodes: {id: [lon, lat]}, links: [{id, from, to, klass, lanes, volume, capacity, speed, via}]}"),
+                "out": S("output .shp path or directory; default routes/<spec>.shp"),
+                "split_by": S("link attribute to split into one file set per value; default 'klass', empty string for a single file"),
+                "map": S("optional map name to stack the new layers onto"),
+                "layer_prefix": S("prefix for the created layer names"),
+                "dbd_dir": S("directory for the imported .dbd files; default next to the .shp"),
+                "coord_scale": S("coordinate factor applied before writing the shapefile; default "
+                                 "auto writes whole degrees unchanged. Values >= 1e5 are refused "
+                                 "unless allow_scaled=true because 1e9-scale coordinates import as "
+                                 "0 records and crash SaveMapToImage (-2147417851)"),
+                "allow_scaled": {"type": "boolean", "description": "override the coord_scale >= 1e5 safety guard"},
+                "frame": {"type": "boolean",
+                          "description": "frame the window on the last added layer (default true); "
+                                         "without it an export shows the basemap only, because "
+                                         "AddLayer keeps the map's own scope"},
+            },
+            "required": ["spec"],
+            "additionalProperties": False,
+        },
+)
+def tool_draw_network(args: dict[str, Any]) -> dict[str, Any]:
+    """Compile a JSON network into shapefiles, import them, and stack them on a map.
+
+    TransCAD's COM surface has no geometry writer: CreateMap needs a native Scope
+    this bridge cannot build, and there is no CreateLine / AddFeature to call. So
+    drawing from code happens the way a real project does it - the geometry is
+    authored as a shapefile first, then imported and added as a layer. This tool
+    is that whole pipeline: scripts/make_routes.py compiles the spec,
+    ImportShapefile converts each file set, AddLayer stacks the result.
+
+    Args:
+        spec: network JSON - {"nodes": {id: [lon, lat]}, "links": [...]}.
+        out: output .shp path (or a directory); defaults to routes/<spec>.shp.
+        split_by: record attribute to split into one file set per value, so each
+            class can be styled separately ("klass" by default, "" for one file).
+        map: optional map name to stack the layers onto.
+        layer_prefix: prefix for the layer names created on that map.
+        dbd_dir: where the imported .dbd files go (default: next to the .shp).
+    """
+    raw_spec = _require(args.get("spec"), "spec")
+    spec, spec_info = resolve_path(raw_spec, kind="in")
+    if not os.path.exists(spec):
+        return {
+            "ok": False,
+            "kind": "missing_file",
+            "message": f"network spec not found: {spec}",
+            "path_info": spec_info,
+        }
+    if not args.get("allow_scaled"):
+        inv = _validate_network_spec(spec)
+        if not inv["ok"]:
+            return {
+                "ok": False,
+                "kind": "invalid_network",
+                "message": "; ".join(inv["errors"][:5]),
+                "errors": inv["errors"],
+                "path_info": spec_info,
+            }
+    stem_name = os.path.splitext(os.path.basename(spec))[0]
+    raw_out = str(args.get("out") or os.path.join("routes", stem_name + ".shp"))
+    out, out_info = resolve_path(raw_out, kind="out")
+    if not os.path.splitext(out)[1]:
+        out = os.path.join(out, stem_name + ".shp")
+    split_by = args.get("split_by", "klass")
+    cmd = [sys.executable, GENERATOR, spec, "-o", out]
+    if split_by:
+        cmd += ["--split-by", str(split_by)]
+    if args.get("coord_scale") not in (None, ""):
+        raw_scale = str(args["coord_scale"]).strip().lower()
+        if raw_scale not in ("auto", "1", "1.0"):
+            try:
+                scale_val = float(raw_scale)
+            except ValueError:
+                scale_val = 0.0
+            if scale_val >= 1e5 and not args.get("allow_scaled"):
+                return {
+                    "ok": False,
+                    "kind": "wrong_argument_type",
+                    "message": f"refused coord_scale={raw_scale}: scaling degrees by >=1e5 yields 1e9-scale coordinates that import as 0 records and crash SaveMapToImage (-2147417851)",
+                    "hint": "omit coord_scale (default writes degrees unchanged), or pass allow_scaled=true only if you intentionally target a non-degree grid",
+                }
+        cmd += ["--coord-scale", str(args["coord_scale"])]
+    if not os.path.exists(GENERATOR):
+        return {"ok": False, "kind": "missing_file", "message": f"generator not found: {GENERATOR}"}
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return {"ok": False, "kind": "generator_failed", "message": str(exc), "command": cmd}
+    if proc.returncode != 0:
+        return {
+            "ok": False,
+            "kind": "generator_failed",
+            "message": (proc.stderr or proc.stdout or "").strip()[-800:],
+            "command": cmd,
+        }
+    try:
+        report = json.loads((proc.stdout or "").strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        return {
+            "ok": False,
+            "kind": "generator_failed",
+            "message": "the generator printed no JSON report",
+            "stdout": (proc.stdout or "")[:400],
+        }
+    groups = report.get("groups") or {"(all)": report.get("files") or []}
+    map_name = args.get("map")
+    prefix = str(args.get("layer_prefix") or "")
+    dbd_root = ""
+    if args.get("dbd_dir"):
+        dbd_root, _ = resolve_path(str(args["dbd_dir"]), kind="out")
+    drawn: list[dict[str, Any]] = []
+    for key, files in groups.items():
+        shp = next((f for f in files if str(f).lower().endswith(".shp")), None)
+        if not shp:
+            continue
+        shp_stem = os.path.splitext(shp)[0]
+        dbd = os.path.join(dbd_root or os.path.dirname(shp_stem), os.path.basename(shp_stem) + ".dbd")
+        imported = tool_import_shapefile({"shp": shp, "dbd": dbd})
+        entry: dict[str, Any] = {"group": key, "shp": shp, "dbd": dbd, "import": imported}
+        if imported.get("ok") and map_name:
+            layer = prefix + str(key)
+            entry["layer"] = layer
+            entry["add_layer"] = tool_add_layer(
+                {
+                    "map": map_name,
+                    "layer": layer,
+                    "file": dbd,
+                    "layer_in_file": imported.get("layer_in_file"),
+                }
+            )
+        drawn.append(entry)
+    ok = bool(drawn) and all(
+        entry["import"].get("ok") and (not map_name or entry.get("add_layer", {}).get("ok"))
+        for entry in drawn
+    )
+    added_layers = [str(e.get("layer")) for e in drawn if e.get("add_layer", {}).get("ok")]
+    framed = _maybe_frame(map_name, added_layers, args)
+    return {
+        "ok": ok,
+        "spec": spec,
+        "links": report.get("links"),
+        "out": out,
+        "map": map_name,
+        "coordinate_scale": report.get("coord_factor", args.get("coord_scale") or 1.0),
+        "drawn": drawn,
+        "framed": framed,
+        "note": (
+            "Geometry is authored as a shapefile, imported to .dbd and stacked as a layer: "
+            "this build exposes no direct drawing primitive (CreateMap needs a native Scope, "
+            "and there is no CreateLine/AddFeature). "
+            "Coordinates are written unchanged (whole degrees); a 1e7 factor makes "
+            "ImportShapefile keep 0 records."
+        ),
+        "path_info": out_info,
+    }
+
+
+@DEFAULT_REGISTRY.tool(
+    'tc_draw_features',
+    "Draw the geometry a user supplies: GeoJSON points, lines and polygons become shapefiles, get imported, and are stacked as layers on a map. One layer per geometry family, because a shapefile cannot mix them.",
+    {
+            "type": "object",
+            "properties": {
+                "source": S("GeoJSON file (FeatureCollection, Feature or bare geometry)"),
+                "out": S("output .shp stem; default draw/features.shp"),
+                "map": S("optional map name to stack the new layers onto"),
+                "layer_prefix": S("prefix for the created layer names"),
+                "dbd_dir": S("directory for the imported .dbd files; default next to the .shp"),
+                "frame": {"type": "boolean",
+                          "description": "frame the window on the last added layer (default true); "
+                                         "without it an export shows the basemap only, because "
+                                         "AddLayer keeps the map's own scope"},
+            },
+            "required": ["source"],
+            "additionalProperties": False,
+        },
+)
+def tool_draw_features(args: dict[str, Any]) -> dict[str, Any]:
+    """Turn GeoJSON - coordinates the user typed or traced - into layers on a map.
+
+    One shapefile per geometry family (point/line/area) because a shapefile cannot mix them, then
+    each is imported and, when a map is given, stacked as its own layer. This is the closest thing
+    to drawing that this build allows: there is no CreateLine/AddFeature to call.
+    """
+    source, source_info = resolve_path(_require(args.get("source"), "source"), kind="in")
+    if not os.path.exists(source):
+        return {"ok": False, "kind": "missing_file", "message": f"GeoJSON not found: {source}", "path_info": source_info}
+    out, out_info = resolve_path(str(args.get("out") or "draw/features.shp"), kind="out")
+    report, error = _run_py_script(GEOJSON_TO_SHP, [source, "--out", out])
+    if error:
+        return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}
+
+    map_name = args.get("map")
+    prefix = str(args.get("layer_prefix") or "")
+    dbd_root = ""
+    if args.get("dbd_dir"):
+        dbd_root, _ = resolve_path(str(args["dbd_dir"]), kind="out")
+    drawn: list[dict[str, Any]] = []
+    for group, files in (report.get("files") or {}).items():
+        shp = next((f for f in files if str(f).lower().endswith(".shp")), None)
+        if not shp:
+            continue
+        stem = os.path.splitext(shp)[0]
+        dbd = os.path.join(dbd_root or os.path.dirname(stem), os.path.basename(stem) + ".dbd")
+        imported = tool_import_shapefile({"shp": shp, "dbd": dbd})
+        entry: dict[str, Any] = {"family": group, "shp": shp, "dbd": dbd, "import": imported}
+        if imported.get("ok") and map_name:
+            layer = f"{prefix}{group}"
+            entry["layer"] = layer
+            entry["add_layer"] = tool_add_layer(
+                {"map": map_name, "layer": layer, "file": dbd,
+                 "layer_in_file": imported.get("layer_in_file")}
+            )
+        drawn.append(entry)
+    ok = bool(drawn) and all(e["import"].get("ok") and (not map_name or e.get("add_layer", {}).get("ok"))
+                             for e in drawn)
+    added_layers = [str(e.get("layer")) for e in drawn if e.get("add_layer", {}).get("ok")]
+    framed = _maybe_frame(map_name, added_layers, args)
+    return {
+        "ok": ok,
+        "source": source,
+        "out": out,
+        "counts": report.get("counts"),
+        "map": map_name,
+        "drawn": drawn,
+        "framed": framed,
+        "note": "one shapefile per geometry family; each becomes its own layer so it can be styled",
+        "path_info": out_info,
+    }
+
+
+@DEFAULT_REGISTRY.tool(
+    'tc_make_taz',
+    "Cut hierarchical traffic analysis zones (with Pole of Inaccessibility + POI interior centroids, compliant mid-link k=1..4 connectors, sliver merge, oversized subdivision, and External TAZs) OR apply incremental interactive edits (merge, split, rewire_connector) on an existing <stem>.json TAZ bundle.",
+    {
+            "type": "object",
+            "properties": {
+                "zones": S("GeoJSON polygons to use as zone boundaries instead of a grid"),
+                "from_roads": S("road network JSON; cut one zone per block enclosed by it"),
+                "boundary_classes": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "road/barrier classes used to cut TAZ faces (e.g. 'Expressway,Arterial,Water,Rail' or 'all'); auto-hierarchical when omitted",
+                },
+                "barriers": S("GeoJSON of physical barriers (rivers, railways) to drop barrier void faces and forbid barrier-crossing connectors"),
+                "profile": S("scene density profile name (cbd_high_density|urban_mixed|suburban_newtown|river_barrier_corridor) or JSON path"),
+                "scorer": S("learned logistic edge/connector scorer JSON (e.g. profiles/learned_scorers.json)"),
+                "min_area_km2": N("auto-merge sliver zones smaller than this area (km2); default 0.6 in from_roads mode (0 disables)"),
+                "max_area_km2": N("auto-subdivide oversized zones larger than this area (km2) via interior roads or orthogonal bisection"),
+                "poi_weights": S("JSON/GeoJSON of POI or building points with weights to pull centroids strictly inside zones"),
+                "connectors_k": N("compliant mid-link centroid connectors per internal zone (1..4); default 2"),
+                "connectors_per_zone": N("alias of connectors_k (1..4; default 2)"),
+                "avoid_classes": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
+                    "description": "road classes to avoid for centroid connectors (default avoids expressway/highway/freeway)",
+                },
+                "external_taz": {"type": "boolean", "description": "auto-generate External TAZ zones at study-area perimeter gateways"},
+                "geo": S("mosaic JSON whose bounds become the study extent"),
+                "bbox": S("alternative extent: 'west,south,east,north'"),
+                "rows": N("grid rows; default 4"),
+                "cols": N("grid columns; default 4"),
+                "roads": S("road network JSON for centroid connectors and the road layer"),
+                "gap": N("inset each grid cell by this fraction of the cell size (0.006 prevents ImportShapefile dissolving grid cells)"),
+                "edit": {"type": "string", "enum": ["merge", "split", "rewire_connector"],
+                         "description": "incremental interactive edit primitive on an existing <stem>.json TAZ bundle"},
+                "taz_json": S("existing <stem>.json state file for edit='merge'|'split'|'rewire_connector'"),
+                "zone_ids": {
+                    "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "integer"}}],
+                    "description": "2+ zone IDs to merge when edit='merge'",
+                },
+                "zone_id": N("target zone ID when edit='split' or edit='rewire_connector'"),
+                "split_line": {
+                    "oneOf": [{"type": "string"}, {"type": "array"}],
+                    "description": "cut polyline 'lon1,lat1;lon2,lat2' or [[lon,lat],...] for edit='split'",
+                },
+                "target_point": {
+                    "oneOf": [{"type": "string"}, {"type": "array"}],
+                    "description": "attachment point 'lon,lat' or [lon,lat] for edit='rewire_connector'",
+                },
+                "target_link": S("road link ID to attach connector to when edit='rewire_connector'"),
+                "out": S("output .shp stem; default taz/taz.shp (or in-place overwrite of taz_json during edit)"),
+            },
+            "additionalProperties": False,
+        },
+)
+def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
+    """In-process TAZ cutting, interior centroids, compliant connectors, and incremental edits (zero subprocess)."""
+    from engine.taz import run_taz
+
+    kw: dict[str, Any] = {}
+    edit_action = str(args.get("edit") or "").strip().lower()
+
+    if edit_action:
+        if edit_action not in ("merge", "split", "rewire_connector"):
+            return {"ok": False, "kind": "wrong_argument_type",
+                    "message": f"edit must be merge, split, or rewire_connector; got {edit_action!r}"}
+        raw_taz = _require(args.get("taz_json"), "taz_json")
+        taz_json, taz_info = resolve_path(str(raw_taz), kind="in")
+        if not os.path.exists(taz_json):
+            return {"ok": False, "kind": "missing_file",
+                    "message": f"TAZ state JSON not found: {taz_json}", "path_info": taz_info}
+        default_out = os.path.splitext(taz_json)[0] + ".shp"
+        out, out_info = resolve_path(str(args.get("out") or default_out), kind="out")
+        kw.update({"edit": edit_action, "taz_json": taz_json, "out": out})
+        if args.get("zone_ids") is not None:
+            zids = args["zone_ids"]
+            kw["zone_ids"] = ",".join(str(z) for z in zids) if isinstance(zids, (list, tuple)) else str(zids)
+        if args.get("zone_id") is not None:
+            kw["zone_id"] = int(args["zone_id"])
+        if args.get("split_line") is not None:
+            sl = args["split_line"]
+            kw["split_line"] = ";".join(f"{p[0]},{p[1]}" for p in sl) if isinstance(sl, (list, tuple)) else str(sl)
+        if args.get("target_point") is not None:
+            tp = args["target_point"]
+            kw["target_point"] = f"{tp[0]},{tp[1]}" if isinstance(tp, (list, tuple)) else str(tp)
+        if args.get("target_link") is not None:
+            kw["target_link"] = str(args["target_link"])
+    else:
+        zones_path = None
+        from_roads = None
+        if args.get("from_roads"):
+            from_roads, _ = resolve_path(str(args["from_roads"]), kind="in")
+            if not os.path.exists(from_roads):
+                return fail({"kind": "missing_file", "message": f"road network not found: {from_roads}"})
+            kw["from_roads"] = from_roads
+        if args.get("zones"):
+            zones_path, _ = resolve_path(str(args["zones"]), kind="in")
+            if not os.path.exists(zones_path):
+                return fail({"kind": "missing_file", "message": f"zone polygons not found: {zones_path}"})
+            kw["zones"] = zones_path
+        if args.get("geo"):
+            geo, _ = resolve_path(str(args["geo"]), kind="in")
+            if not os.path.exists(geo):
+                return {"ok": False, "kind": "missing_file", "message": f"mosaic JSON not found: {geo}"}
+            kw["geo"] = geo
+        elif args.get("bbox"):
+            kw["bbox"] = str(args["bbox"])
+        elif not zones_path and not from_roads:
+            return {"ok": False, "kind": "missing_required_argument",
+                    "message": "give from_roads (one zone per enclosed block), zones (GeoJSON "
+                               "polygons), geo (mosaic JSON), bbox 'west,south,east,north', or edit + taz_json"}
+        out, out_info = resolve_path(str(args.get("out") or "taz/taz.shp"), kind="out")
+        kw.update({"out": out, "rows": int(args.get("rows", 4)), "cols": int(args.get("cols", 4))})
+        if args.get("gap") is not None:
+            kw["gap"] = float(args["gap"])
+
+    if args.get("roads"):
+        roads, _ = resolve_path(str(args["roads"]), kind="in")
+        if not os.path.exists(roads):
+            return {"ok": False, "kind": "missing_file", "message": f"road network not found: {roads}"}
+        kw["roads"] = roads
+    if args.get("boundary_classes") is not None:
+        bc = args["boundary_classes"]
+        bc_str = ",".join(str(c) for c in bc) if isinstance(bc, (list, tuple)) else str(bc)
+        if bc_str.strip():
+            kw["boundary_classes"] = bc_str
+    if args.get("min_area_km2") is not None:
+        kw["min_area_km2"] = float(args["min_area_km2"])
+    if args.get("max_area_km2") is not None:
+        kw["max_area_km2"] = float(args["max_area_km2"])
+    if args.get("barriers"):
+        bar_p, _ = resolve_path(str(args["barriers"]), kind="in")
+        if not os.path.exists(bar_p):
+            return {"ok": False, "kind": "missing_file", "message": f"barriers GeoJSON not found: {bar_p}"}
+        kw["barriers"] = bar_p
+    if args.get("profile"):
+        kw["profile"] = str(args["profile"])
+    if args.get("scorer"):
+        sc_raw = str(args["scorer"])
+        sc_p = sc_raw if os.path.exists(sc_raw) else os.path.join(REPO_ROOT, sc_raw)
+        if not os.path.exists(sc_p):
+            sc_p, _ = resolve_path(sc_raw, kind="in")
+        kw["scorer"] = sc_p
+    if args.get("poi_weights"):
+        poi_p, _ = resolve_path(str(args["poi_weights"]), kind="in")
+        if not os.path.exists(poi_p):
+            return {"ok": False, "kind": "missing_file", "message": f"POI weights file not found: {poi_p}"}
+        kw["poi_weights"] = poi_p
+    ck = args.get("connectors_k") if args.get("connectors_k") is not None else args.get("connectors_per_zone")
+    if ck is not None:
+        kw["connectors_k"] = int(ck)
+    if args.get("avoid_classes") is not None:
+        ac = args["avoid_classes"]
+        ac_str = ",".join(str(c) for c in ac) if isinstance(ac, (list, tuple)) else str(ac)
+        if ac_str.strip():
+            kw["avoid_classes"] = ac_str
+    if args.get("external_taz"):
+        kw["external_taz"] = True
+
+    try:
+        report = run_taz(compact=True, **kw)
+    except (ValueError, FileNotFoundError) as exc:
+        return {"ok": False, "kind": "generator_failed", "message": str(exc), "path_info": out_info}
+    return dict(report, ok=True, path_info=out_info)
+
+
+@DEFAULT_REGISTRY.tool(
+    'tc_analysis',
+    "TAZ-OD-Fratar-UE traffic assignment and anomaly diagnostics: integrates TAZ centroid connectors as directed virtual-impedance edges, accepts zone_id OD tables (.csv/.json/.mtx), optionally runs doubly-constrained Fratar OD balancing (pre-step or standalone), applies per-road-class BPR parameters in AON or Frank-Wolfe UE, and returns structured diagnostics (V/C > 1.5 hotspots, overloaded connectors, disconnected OD pairs, tuning actions).",
+    {
+            "type": "object",
+            "properties": {
+                "network": S("network JSON/GeoJSON (optional if taz embeds roads_data or only_balance=true)"),
+                "taz": S("TAZ state JSON (<stem>.json from tc_make_taz) to load zone centroids and connectors"),
+                "od": S("OD demand file: .omx (Open Matrix v0.2), .json (coord/zone pairs or matrix), .csv (square matrix or long table), or native TransCAD .mtx"),
+                "matrix_name": S("matrix name inside an .omx file (defaults to first matrix)"),
+                "export_omx": S("optional output path to export the active or Fratar-balanced OD matrix as Open Matrix (.omx)"),
+                "save_project": S("optional output path to persist network, TAZ & assignment results into a SQLite TrafficProject (.sqlite)"),
+                "backend": {"type": "string", "enum": ["auto", "scipy", "python_csr"],
+                            "description": "shortest-path kernel backend: auto (SciPy C csgraph if available, else flat-array Python CSR)"},
+                "od_zone_ids": A("optional ordered zone IDs when reading a native .mtx without taz"),
+                "auto_od": N("generate this many seed zones/nodes as OD pairs when no od file is given"),
+                "trips": N("trips per generated OD pair; default 50"),
+                "speed": N("default free-flow speed km/h; default 40"),
+                "capacity": N("default link capacity (pcu/h) for V/C; default 200"),
+                "connector_speed": N("centroid connector virtual speed km/h; default 20"),
+                "connector_penalty_min": N("centroid connector virtual access/egress penalty in minutes; default 0.5"),
+                "connector_capacity": N("centroid connector nominal capacity (pcu/h) for overload diagnostics; default 1500"),
+                "first_thru_node": N("first node ID allowed for through-traffic (TNTP FIRST THRU NODE; default 1)"),
+                "profile": S("scene density profile name (cbd_high_density|urban_mixed|suburban_newtown|river_barrier_corridor) or JSON path for fitted per-class BPR"),
+                "snap_m": N("fuse polyline ends and T-junctions within this distance (m); default 15"),
+                "one_way": {"type": "boolean", "description": "treat links as directional; default is two-way"},
+                "geo": S("mosaic JSON, enables the overlay image"),
+                "base": S("background image for the overlay"),
+                "line_width": N("overlay line width; default 3"),
+                "method": {"type": "string", "enum": ["aon", "msa", "fw", "cfw", "bfw", "ue"],
+                           "description": "aon | msa | fw | cfw | bfw | ue (ue defaults to Bi-conjugate Frank-Wolfe BFW on CSR arrays)"},
+                "max_iter": N("Frank-Wolfe UE max iterations; default 60"),
+                "rel_gap": N("Frank-Wolfe UE relative gap tolerance; default 0.001"),
+                "bpr_alpha": N("fallback BPR alpha for unclassified links; default 0.15"),
+                "bpr_beta": N("fallback BPR beta for unclassified links; default 4.0"),
+                "bpr_params": {
+                    "oneOf": [{"type": "string"}, {"type": "object"}],
+                    "description": "per-road-class BPR (alpha, beta) overrides as JSON object or file path (defaults: expressway 0.15/4.0, arterial 0.20/4.0, collector 0.25/3.5, local 0.30/3.0, connector 0.0/1.0)",
+                },
+                "fratar_targets": {
+                    "oneOf": [{"type": "string"}, {"type": "object"}],
+                    "description": "Fratar balancing targets {'productions':..., 'attractions':..., 'zones':..., 'epsilon':1e-6} (object or JSON file) run as pre-step before assignment",
+                },
+                "only_balance": {"type": "boolean", "description": "run Fratar OD balancing only and emit balanced OD JSON + CSV without assignment"},
+                "out": S("output JSON; default analysis/assignment.json"),
+            },
+            "additionalProperties": False,
+        },
+)
+def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
+    """In-process TAZ-OD-Fratar-BFW/UE traffic assignment & anomaly diagnostics (zero subprocess)."""
+    from engine.pipeline import run_analysis
+
+    only_balance = bool(args.get("only_balance"))
+    taz_path = None
+    if args.get("taz"):
+        taz_path, taz_info = resolve_path(str(args["taz"]), kind="in")
+        if not os.path.exists(taz_path):
+            return {"ok": False, "kind": "missing_file", "message": f"TAZ state JSON not found: {taz_path}", "path_info": taz_info}
+
+    network = None
+    network_info = None
+    if args.get("network"):
+        network, network_info = resolve_path(str(args["network"]), kind="in")
+        if not os.path.exists(network):
+            return {"ok": False, "kind": "missing_file", "message": f"network not found: {network}", "path_info": network_info}
+        inv = _validate_network_spec(network)
+        if not inv["ok"]:
+            return {
+                "ok": False,
+                "kind": "invalid_network",
+                "message": "; ".join(inv["errors"][:5]),
+                "errors": inv["errors"],
+                "path_info": network_info,
+            }
+    elif not taz_path and not only_balance:
+        return {"ok": False, "kind": "missing_required_argument",
+                "message": "give network, taz (with embedded roads_data), or only_balance=true with fratar_targets"}
+
+    out, out_info = resolve_path(str(args.get("out") or "analysis/assignment.json"), kind="out")
+    kw: dict[str, Any] = {
+        "out": out,
+        "speed": float(args.get("speed", 40)),
+        "capacity": float(args.get("capacity", 200)),
+        "trips": float(args.get("trips", 50)),
+        "snap_m": float(args.get("snap_m", 15)),
+        "method": str(args.get("method") or "aon"),
+        "only_balance": only_balance,
+        "one_way": bool(args.get("one_way", False)),
+    }
+    if network:
+        kw["network"] = network
+    if taz_path:
+        kw["taz"] = taz_path
+    if args.get("connector_speed") is not None:
+        kw["connector_speed"] = float(args["connector_speed"])
+    if args.get("connector_penalty_min") is not None:
+        kw["connector_penalty_min"] = float(args["connector_penalty_min"])
+    if args.get("connector_capacity") is not None:
+        kw["connector_capacity"] = float(args["connector_capacity"])
+    if args.get("first_thru_node") is not None:
+        kw["first_thru_node"] = int(args["first_thru_node"])
+    if args.get("profile"):
+        kw["profile"] = str(args["profile"])
+    if args.get("backend"):
+        kw["backend"] = str(args["backend"])
+    if args.get("matrix_name"):
+        kw["matrix_name"] = str(args["matrix_name"])
+    if args.get("export_omx"):
+        omx_out, _ = resolve_path(str(args["export_omx"]), kind="out")
+        kw["export_omx"] = omx_out
+    if args.get("save_project"):
+        proj_out, _ = resolve_path(str(args["save_project"]), kind="out")
+        kw["save_project"] = proj_out
+    if args.get("max_iter") is not None:
+        kw["max_iter"] = int(args["max_iter"])
+    if args.get("rel_gap") is not None:
+        kw["rel_gap"] = float(args["rel_gap"])
+    if args.get("bpr_alpha") is not None:
+        kw["bpr_alpha"] = float(args["bpr_alpha"])
+    if args.get("bpr_beta") is not None:
+        kw["bpr_beta"] = float(args["bpr_beta"])
+    if args.get("bpr_params") is not None:
+        bp = args["bpr_params"]
+        if isinstance(bp, dict):
+            kw["bpr_params"] = json.dumps(bp, ensure_ascii=False)
+        else:
+            bp_s = str(bp).strip()
+            if not bp_s.startswith("{"):
+                bp_s, _ = resolve_path(bp_s, kind="in")
+            kw["bpr_params"] = bp_s
+    if args.get("fratar_targets") is not None:
+        ft = args["fratar_targets"]
+        if isinstance(ft, dict):
+            kw["fratar_targets"] = json.dumps(ft, ensure_ascii=False)
+        else:
+            ft_s = str(ft).strip()
+            if not ft_s.startswith("{"):
+                ft_s, _ = resolve_path(ft_s, kind="in")
+            kw["fratar_targets"] = ft_s
+
+    temp_mtx_csv = None
+    od_source_mtx = None
+    if args.get("od"):
+        od, _ = resolve_path(str(args["od"]), kind="in")
+        if not os.path.exists(od):
+            return {"ok": False, "kind": "missing_file", "message": f"OD file not found: {od}"}
+        if od.lower().endswith(".mtx"):
+            zone_ids = args.get("od_zone_ids")
+            if not zone_ids and taz_path:
+                try:
+                    with open(taz_path, "r", encoding="utf-8-sig") as fh:
+                        tjson = json.load(fh)
+                    zone_ids = [z["id"] for z in (tjson.get("zones_data") or [])]
+                except Exception:
+                    zone_ids = None
+            if not zone_ids:
+                try:
+                    ok_m, m_handle = DRIVER.try_call("OpenMatrix", od, True)
+                    if ok_m and m_handle is not None:
+                        ok_r, r_ids = DRIVER.try_call("GetMatrixRowLabels", m_handle)
+                        if ok_r and isinstance(r_ids, (list, tuple)) and r_ids:
+                            zone_ids = list(r_ids)
+                except Exception:
+                    zone_ids = None
+            if not zone_ids:
+                return {"ok": False, "kind": "missing_required_argument",
+                        "message": "pass taz or od_zone_ids when reading a native .mtx OD matrix"}
+            temp_mtx_csv = os.path.splitext(out)[0] + ".__mtx_bridge.csv"
+            exp = tool_export_table({
+                "kind": "matrix",
+                "source": od,
+                "rows": [str(z) for z in zone_ids],
+                "columns": [str(z) for z in zone_ids],
+                "path": temp_mtx_csv,
+            })
+            if not exp.get("ok"):
+                return {"ok": False, "kind": "mtx_export_failed",
+                        "message": f"failed to bridge .mtx OD file: {exp.get('message') or exp}",
+                        "export_detail": exp}
+            od_source_mtx = od
+            kw["od"] = temp_mtx_csv
+        else:
+            kw["od"] = od
+    elif args.get("auto_od"):
+        kw["auto_od"] = int(args["auto_od"])
+
+    if args.get("geo"):
+        geo, _ = resolve_path(str(args["geo"]), kind="in")
+        kw["geo"] = geo
+        if args.get("base"):
+            base, _ = resolve_path(str(args["base"]), kind="in")
+            kw["base"] = base
+            kw["width"] = int(args.get("line_width", 3))
+
+    try:
+        report = run_analysis(compact=True, **kw)
+    except (ValueError, FileNotFoundError) as exc:
+        return {"ok": False, "kind": "generator_failed", "message": str(exc), "path_info": out_info}
+    finally:
+        if temp_mtx_csv and os.path.exists(temp_mtx_csv):
+            try:
+                os.remove(temp_mtx_csv)
+            except OSError:
+                pass
+
+    res = dict(report, ok=True, path_info=out_info)
+    if od_source_mtx:
+        res["od_source_mtx"] = od_source_mtx
+    return res
+
+
+@DEFAULT_REGISTRY.tool(
+    'tc_project',
+    "In-process high-performance transport modeling backend (zero subprocess): build/validate SQLite TrafficProject with topology triggers, clean networks, export GMNS/OMX, run 4-step demand+BFW, run multi-period Quasi-DTA with queue carry-over, trace Select-Link bottlenecks, and poll async compute jobs.",
+    {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "info", "build", "validate", "export_omx", "export_gmns",
+                        "clean_network", "four_step", "assign", "dta", "select_link", "job_status",
+                    ],
+                    "description": "backend operation (all in-process); assign/four_step/dta support async_mode=true returning a job_id polled via job_status",
+                },
+                "project": S("SQLite TrafficProject path (.sqlite)"),
+                "network": S("road network JSON/GeoJSON/GMNS dir/SQLite path"),
+                "taz": S("TAZ state JSON path from tc_make_taz"),
+                "omx": S("Open Matrix (.omx) path (input for assign/dta/select_link, output for export_omx/four_step)"),
+                "od": S("OD CSV/JSON/OMX path"),
+                "out": S("output file or directory path (for export_omx / export_gmns / clean_network)"),
+                "matrix_name": S("OMX matrix name (default 'trips')"),
+                "omx_format": {"type": "string", "enum": ["auto", "hdf5", "zip-npy"],
+                               "description": "OMX serialization backend (default auto)"},
+                "profile": S("scene density profile name or JSON path"),
+                "method": {"type": "string", "enum": ["aon", "msa", "fw", "cfw", "bfw", "ue"],
+                           "description": "assignment algorithm (default bfw)"},
+                "backend": {"type": "string", "enum": ["auto", "scipy", "python_csr"],
+                            "description": "shortest-path kernel backend (default auto)"},
+                "run_name": S("label stored in assignment_runs table"),
+                "max_iter": N("max equilibrium iterations; default 100"),
+                "rel_gap": N("relative gap tolerance; default 0.001"),
+                "first_thru_node": N("TNTP first through-node ID; default 1"),
+                "one_way": {"type": "boolean", "description": "treat links as directional during build/four_step"},
+                "speed": N("default link speed km/h; default 40"),
+                "capacity": N("default link capacity pcu/h; default 1000"),
+                "bpr_alpha": N("default BPR alpha; default 0.15"),
+                "bpr_beta": N("default BPR beta; default 4.0"),
+                "connector_speed": N("connector speed km/h; default 20"),
+                "connector_capacity": N("connector capacity; default 1500"),
+                "connector_penalty_min": N("connector penalty minutes; default 0"),
+                "min_stub_m": N("clean_network: prune dangling stubs shorter than this (m); default 15"),
+                "consolidate_radius_m": N("clean_network/four_step: merge micro-intersection clusters within radius (m); default 0"),
+                "protect_grade_separated": {"type": "boolean", "description": "clean_network: protect bridges/tunnels from planar split; default true"},
+                "gamma": N("four_step gravity impedance decay parameter; default 0.12"),
+                "period_factors": A("dta: demand multipliers per time slice (e.g. [0.75, 1.15, 1.30, 0.80])"),
+                "period_minutes": N("dta: minutes per time slice; default 15"),
+                "target_links": A("select_link: list of link_ids to trace contributing OD pairs"),
+                "top_n": N("select_link: max OD pairs / zones to return; default 20"),
+                "async_mode": {"type": "boolean", "description": "submit assign/four_step/dta to background JobManager and return job_id immediately"},
+                "job_id": S("job_status: job_id returned by async_mode=true (omit to list recent jobs)"),
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+)
+def tool_project(args: dict[str, Any]) -> dict[str, Any]:
+    """In-process high-performance backend: SQLite, OMX, GMNS, 4-Step, BFW, Quasi-DTA, Select-Link & async jobs."""
+    import sqlite3
+    from engine import (
+        OMXFile,
+        TrafficProject,
+        assign_project,
+        backend_info,
+        build_clean_network,
+        export_gmns,
+        has_path4gmns,
+        load_network,
+        load_od,
+        open_omx,
+        run_four_step,
+        run_quasi_dta,
+        select_link_analysis,
+        validate_bundle,
+    )
+    from server.registry import DEFAULT_JOBS
+
+    action = str(args.get("action") or "info").strip().lower()
+    if action == "info":
+        return {
+            "ok": True,
+            "sqlite3": sqlite3.sqlite_version,
+            "path4gmns": has_path4gmns(),
+            "recent_jobs": len(DEFAULT_JOBS.list_jobs(limit=50)),
+            **backend_info(),
+        }
+
+    if action == "job_status":
+        jid = args.get("job_id")
+        if jid:
+            return DEFAULT_JOBS.status(str(jid))
+        return {"ok": True, "jobs": DEFAULT_JOBS.list_jobs()}
+
+    if action == "export_omx":
+        if not args.get("od"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "od (CSV or JSON path) is required for action='export_omx'"}
+        od_p, od_info = resolve_path(str(args["od"]), kind="in")
+        if not os.path.exists(od_p):
+            return {"ok": False, "kind": "missing_file", "message": f"OD file not found: {od_p}", "path_info": od_info}
+        out_p, out_info = resolve_path(str(args.get("omx") or args.get("out") or "analysis/od.omx"), kind="out")
+        mname = str(args.get("matrix_name") or "trips")
+        omx = load_od(od_p, matrix_name=mname)
+        fmt = str(args.get("omx_format") or "auto")
+        saved = omx.save(out_p, format=fmt)
+        return {**saved, "summary": omx.summary(), "path_info": out_info}
+
+    if action == "export_gmns":
+        src = args.get("project") or args.get("network")
+        if not src:
+            return {"ok": False, "kind": "missing_required_argument", "message": "project or network is required for action='export_gmns'"}
+        src_p, _ = resolve_path(str(src), kind="in")
+        if not os.path.exists(src_p):
+            return {"ok": False, "kind": "missing_file", "message": f"source not found: {src_p}"}
+        taz_p = None
+        if args.get("taz"):
+            taz_p, _ = resolve_path(str(args["taz"]), kind="in")
+        out_dir, out_info = resolve_path(str(args.get("out") or "analysis/gmns"), kind="out")
+        bundle = load_network(src_p, taz_source=taz_p, one_way=bool(args.get("one_way", False)))
+        res = export_gmns(bundle, out_dir)
+        return {**res, "path_info": out_info}
+
+    if action == "clean_network":
+        src = args.get("network") or args.get("project")
+        if not src:
+            return {"ok": False, "kind": "missing_required_argument", "message": "network or project is required for action='clean_network'"}
+        src_p, _ = resolve_path(str(src), kind="in")
+        if not os.path.exists(src_p):
+            return {"ok": False, "kind": "missing_file", "message": f"network not found: {src_p}"}
+        bundle = load_network(src_p, one_way=bool(args.get("one_way", False)))
+        cleaned, rep = build_clean_network(
+            bundle,
+            profile=args.get("profile"),
+            split_intersections=True,
+            protect_grade_separated=bool(args.get("protect_grade_separated", True)),
+            min_stub_m=float(args.get("min_stub_m", 15.0)),
+            consolidate_radius_m=float(args.get("consolidate_radius_m", 0.0)),
+        )
+        rep["validation"] = validate_bundle(cleaned)
+        if args.get("out"):
+            out_dir, _ = resolve_path(str(args["out"]), kind="out")
+            rep["gmns_exported"] = export_gmns(cleaned, out_dir)
+        if args.get("project") and args.get("network"):
+            proj_p, _ = resolve_path(str(args["project"]), kind="out")
+            with TrafficProject(proj_p) as proj:
+                rep["project_saved"] = proj.import_bundle(cleaned)
+        return rep
+
+    if action == "four_step":
+        if not args.get("network"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "network is required for action='four_step'"}
+        net_p, _ = resolve_path(str(args["network"]), kind="in")
+        if not os.path.exists(net_p):
+            return {"ok": False, "kind": "missing_file", "message": f"network not found: {net_p}"}
+        taz_p = None
+        if args.get("taz"):
+            taz_p, _ = resolve_path(str(args["taz"]), kind="in")
+        proj_p = ":memory:"
+        if args.get("project"):
+            proj_p, _ = resolve_path(str(args["project"]), kind="out")
+        omx_out = None
+        if args.get("omx") or args.get("out"):
+            omx_out, _ = resolve_path(str(args.get("omx") or args.get("out")), kind="out")
+
+        def _exec_four_step() -> dict[str, Any]:
+            return run_four_step(
+                net_p,
+                taz_source=taz_p,
+                project_path=proj_p,
+                omx_out=omx_out,
+                profile=args.get("profile"),
+                consolidate_radius_m=float(args.get("consolidate_radius_m", 0.0)),
+                gamma=float(args.get("gamma", 0.12)),
+                method=str(args.get("method") or "bfw"),
+                max_iter=int(args.get("max_iter", 100)),
+                rel_gap_tol=float(args.get("rel_gap", 1e-3)),
+                one_way=bool(args.get("one_way", False)),
+            )
+
+        if args.get("async_mode"):
+            return DEFAULT_JOBS.submit("four_step", _exec_four_step)
+        return _exec_four_step()
+
+    if not args.get("project"):
+        return {"ok": False, "kind": "missing_required_argument", "message": "project (.sqlite path) is required"}
+
+    if action == "build":
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="out")
+        net_p = None
+        if args.get("network"):
+            net_p, net_info = resolve_path(str(args["network"]), kind="in")
+            if not os.path.exists(net_p):
+                return {"ok": False, "kind": "missing_file", "message": f"network not found: {net_p}", "path_info": net_info}
+        taz_p = None
+        if args.get("taz"):
+            taz_p, taz_info = resolve_path(str(args["taz"]), kind="in")
+            if not os.path.exists(taz_p):
+                return {"ok": False, "kind": "missing_file", "message": f"TAZ JSON not found: {taz_p}", "path_info": taz_info}
+        if not net_p and not taz_p:
+            return {"ok": False, "kind": "missing_required_argument", "message": "give network and/or taz for action='build'"}
+        try:
+            with TrafficProject(proj_p) as proj:
+                imp = proj.import_from_network_and_taz(
+                    network_path=net_p,
+                    taz_path=taz_p,
+                    one_way=bool(args.get("one_way", False)),
+                    default_speed=float(args.get("speed", 40.0)),
+                    default_capacity=float(args.get("capacity", 1000.0)),
+                    default_alpha=float(args.get("bpr_alpha", 0.15)),
+                    default_beta=float(args.get("bpr_beta", 4.0)),
+                    connector_speed=float(args.get("connector_speed", 20.0)),
+                    connector_capacity=float(args.get("connector_capacity", 1500.0)),
+                    connector_penalty_min=float(args.get("connector_penalty_min", 0.0)),
+                    first_thru_node=int(args.get("first_thru_node", 1)),
+                )
+                topo = proj.validate_topology()
+            return {"ok": True, **imp, "topology": topo, "path_info": proj_info}
+        except sqlite3.IntegrityError as exc:
+            return {"ok": False, "kind": "topology_violation", "message": str(exc), "path_info": proj_info}
+
+    if action == "validate":
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="in")
+        if not os.path.exists(proj_p):
+            return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
+        with TrafficProject(proj_p) as proj:
+            val = proj.validate_topology()
+        return {**val, "db_path": proj_p, "path_info": proj_info}
+
+    if action in ("assign", "dta", "select_link"):
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="in")
+        if not os.path.exists(proj_p):
+            return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
+        od_src = args.get("omx") or args.get("od")
+        if not od_src:
+            return {"ok": False, "kind": "missing_required_argument", "message": f"omx or od path is required for action={action!r}"}
+        od_p, od_info = resolve_path(str(od_src), kind="in")
+        if not os.path.exists(od_p):
+            return {"ok": False, "kind": "missing_file", "message": f"OD/OMX file not found: {od_p}", "path_info": od_info}
+        mname = args.get("matrix_name")
+        omx = load_od(od_p, matrix_name=mname)
+
+        if action == "dta":
+            factors = args.get("period_factors") or [0.75, 1.15, 1.30, 0.80]
+            p_min = float(args.get("period_minutes", 15.0))
+
+            def _exec_dta() -> dict[str, Any]:
+                with TrafficProject(proj_p) as proj:
+                    g = proj.to_csr_graph()
+                res = run_quasi_dta(
+                    g,
+                    omx.get_matrix(mname),
+                    omx.get_lookup(),
+                    period_factors=factors,
+                    period_minutes=p_min,
+                    method=str(args.get("method") or "bfw"),
+                    max_iter=int(args.get("max_iter", 60)),
+                    rel_gap_tol=float(args.get("rel_gap", 1e-3)),
+                    backend=str(args.get("backend") or "auto"),
+                )
+                res["db_path"] = proj_p
+                res["path_info"] = proj_info
+                return res
+
+            if args.get("async_mode"):
+                return DEFAULT_JOBS.submit("quasi_dta", _exec_dta)
+            return _exec_dta()
+
+        if action == "select_link":
+            tlinks = args.get("target_links")
+            if not tlinks:
+                return {"ok": False, "kind": "missing_required_argument", "message": "target_links is required for action='select_link'"}
+            with TrafficProject(proj_p) as proj:
+                g = proj.to_csr_graph()
+                ue = assign_project(
+                    proj,
+                    omx,
+                    matrix_name=mname,
+                    method=str(args.get("method") or "bfw"),
+                    max_iter=int(args.get("max_iter", 80)),
+                    rel_gap_tol=float(args.get("rel_gap", 1e-3)),
+                    backend=str(args.get("backend") or "auto"),
+                )
+            sl = select_link_analysis(
+                g,
+                tlinks,
+                omx.get_matrix(mname),
+                omx.get_lookup(),
+                edge_flows=ue["edge_flows"],
+                backend=str(args.get("backend") or "auto"),
+                top_n=int(args.get("top_n", 20)),
+            )
+            sl["db_path"] = proj_p
+            sl["path_info"] = proj_info
+            return sl
+
+        # action == "assign"
+        method = str(args.get("method") or "bfw")
+        run_name = str(args.get("run_name") or f"{method}_{int(time.time())}")
+
+        def _exec_assign() -> dict[str, Any]:
+            with TrafficProject(proj_p) as proj:
+                res = assign_project(
+                    proj,
+                    omx,
+                    matrix_name=mname,
+                    method=method,
+                    max_iter=int(args.get("max_iter", 100)),
+                    rel_gap_tol=float(args.get("rel_gap", 1e-3)),
+                    backend=str(args.get("backend") or "auto"),
+                    save_run_name=run_name,
+                )
+            compact = {k: v for k, v in res.items() if k not in ("arc_flows", "edge_flows", "link_records")}
+            compact["links_persisted"] = len(res.get("link_records") or [])
+            compact["top_links"] = sorted(
+                res.get("link_records") or [],
+                key=lambda r: -r["vc"],
+            )[:15]
+            compact["db_path"] = proj_p
+            compact["path_info"] = proj_info
+            return compact
+
+        if args.get("async_mode"):
+            return DEFAULT_JOBS.submit(f"assign_{method}", _exec_assign)
+        return _exec_assign()
+
+    return {"ok": False, "kind": "invalid_argument", "message": f"unsupported action: {action}"}
+
