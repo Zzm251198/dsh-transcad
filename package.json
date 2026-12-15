@@ -1,6 +1,6 @@
 {
   "name": "dsh-transcad",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "description": "Cross-host (dsh / Antigravity / Codex / MCP) automation plugin for TransCAD 6.0: GISDK COM + macro driver (53 tools, optional 4-tool Discovery mode), hierarchical TAZ cutting & interactive edits (merge/split/rewire), unified TAZ-OD(.csv/.mtx)-Fratar-class-BPR UE pipeline with anomaly diagnostics, FFB CSV export, pixel-verified plan runner, and an offline 3-state delivery gate.",
   "homepage": "https://github.com/Zzm251198/dsh-transcad",
   "repository": {
@@ -43,6 +43,7 @@
     "lib/",
     "server/",
     "scripts/",
+    "profiles/",
     "skills/",
     "gisdk/tc_lib.rsc",
     "docs/coverage.json",
@@ -54,7 +55,8 @@
   ],
   "scripts": {
     "check": "node bin/dsh-transcad.mjs doctor",
-    "test": "node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs",
+    "test": "node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs test/planner-regression.test.mjs",
+    "test:regression": "node --test test/planner-regression.test.mjs",
     "test:serve": "node test/serve-handshake.mjs full && node test/serve-handshake.mjs search",
     "deliver": "node bin/dsh-transcad.mjs deliver",
     "prepublishOnly": "npm test"

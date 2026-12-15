@@ -1,0 +1,157 @@
+{
+  "schema_version": "1.0.0",
+  "dataset": "param-fitting-v1",
+  "fitted_bpr_by_class": {
+    "Expressway": {
+      "alpha": 0.1508,
+      "beta": 3.9901
+    },
+    "Arterial": {
+      "alpha": 0.1509,
+      "beta": 3.9916
+    },
+    "Bridge": {
+      "alpha": 0.2499,
+      "beta": 4.5005
+    },
+    "Collector": {
+      "alpha": 0.1645,
+      "beta": 2.5
+    },
+    "Local": {
+      "alpha": 0.1,
+      "beta": 3.0004
+    }
+  },
+  "edge_boundary_classifier": {
+    "model_type": "logistic_regression_l2",
+    "features": [
+      "klass_rank",
+      "lanes",
+      "speed_kmh",
+      "capacity",
+      "length_km",
+      "degree_u",
+      "degree_v",
+      "dist_to_bbox_edge_ratio"
+    ],
+    "weights": [
+      0.755777,
+      0.675702,
+      0.490985,
+      0.495943,
+      0.535044,
+      -0.054283,
+      -0.060977,
+      -0.212378
+    ],
+    "bias": 0.597541,
+    "mean": [
+      2.479675,
+      3.203252,
+      42.845528,
+      2165.04065,
+      1.070123,
+      3.95935,
+      3.95935,
+      0.184864
+    ],
+    "std": [
+      0.839566,
+      1.268501,
+      13.896851,
+      1151.597246,
+      0.380096,
+      1.875813,
+      1.875813,
+      0.125395
+    ],
+    "threshold": 0.5,
+    "train_metrics": {
+      "n": 123,
+      "accuracy": 0.9756,
+      "precision": 1.0,
+      "recall": 0.9552,
+      "f1": 0.9771,
+      "tp": 64,
+      "fp": 0,
+      "tn": 56,
+      "fn": 3,
+      "auc": 1.0
+    },
+    "loco_metrics": {
+      "n": 123,
+      "accuracy": 0.813,
+      "precision": 0.7619,
+      "recall": 0.9552,
+      "f1": 0.8477,
+      "tp": 64,
+      "fp": 20,
+      "tn": 36,
+      "fn": 3,
+      "auc": 0.9654
+    }
+  },
+  "connector_node_scorer": {
+    "model_type": "logistic_regression_l2_with_expressway_shield",
+    "features": [
+      "max_incident_klass_rank",
+      "min_incident_klass_rank",
+      "node_degree",
+      "dist_to_nearest_centroid_km",
+      "on_expressway"
+    ],
+    "weights": [
+      -0.512849,
+      -0.269046,
+      -0.49563,
+      -0.316648,
+      -0.524826
+    ],
+    "bias": 1.240623,
+    "mean": [
+      2.675676,
+      2.040541,
+      3.324324,
+      0.773086,
+      0.162162
+    ],
+    "std": [
+      0.886964,
+      0.891994,
+      1.452938,
+      0.340339,
+      0.3686
+    ],
+    "threshold": 0.5,
+    "expressway_hard_penalty": -100.0,
+    "train_metrics_shielded": {
+      "n": 74,
+      "accuracy": 0.8649,
+      "precision": 0.8621,
+      "recall": 0.9615,
+      "f1": 0.9091,
+      "tp": 50,
+      "fp": 8,
+      "tn": 14,
+      "fn": 2,
+      "auc": 0.8899,
+      "expressway_violations": 0,
+      "expressway_violation_rate": 0.0
+    },
+    "loco_metrics_shielded": {
+      "n": 74,
+      "accuracy": 0.7838,
+      "precision": 0.8,
+      "recall": 0.9231,
+      "f1": 0.8571,
+      "tp": 48,
+      "fp": 12,
+      "tn": 10,
+      "fn": 4,
+      "auc": 0.6075,
+      "expressway_violations": 0,
+      "expressway_violation_rate": 0.0
+    }
+  }
+}

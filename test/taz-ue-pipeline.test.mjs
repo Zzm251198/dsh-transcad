@@ -323,3 +323,61 @@ test("TAZ-OD-Fratar-UE pipeline with per-class BPR, diagnostics, and MCP tc_make
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("fitted scene profiles and learned_scorers.json drive make_taz and analysis_shortest_path", () => {
+  const profilesDir = path.join(ROOT, "profiles");
+  const scorersPath = path.join(profilesDir, "learned_scorers.json");
+  assert.ok(fs.existsSync(scorersPath), "profiles/learned_scorers.json must exist");
+  for (const name of ["cbd_high_density", "urban_mixed", "suburban_newtown", "river_barrier_corridor"]) {
+    const p = path.join(profilesDir, `${name}.json`);
+    assert.ok(fs.existsSync(p), `profile ${name}.json must exist`);
+    const obj = JSON.parse(fs.readFileSync(p, "utf8"));
+    assert.equal(obj.profile_name, name);
+    assert.ok(obj.bpr_by_class && Object.keys(obj.bpr_by_class).length >= 4);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-prof-"));
+  try {
+    const roadsPath = path.join(tmp, "roads.json");
+    fs.writeFileSync(
+      roadsPath,
+      JSON.stringify({
+        records: [
+          { ID: 1, klass: "Arterial", lanes: 4, capacity: 2600, speed: 50, points: [[114.20, 22.70], [114.22, 22.70]] },
+          { ID: 2, klass: "Arterial", lanes: 4, capacity: 2600, speed: 50, points: [[114.22, 22.70], [114.22, 22.72]] },
+          { ID: 3, klass: "Expressway", lanes: 6, capacity: 5400, speed: 80, points: [[114.22, 22.72], [114.20, 22.72]] },
+          { ID: 4, klass: "Arterial", lanes: 4, capacity: 2600, speed: 50, points: [[114.20, 22.72], [114.20, 22.70]] },
+          { ID: 5, klass: "Collector", lanes: 2, capacity: 1200, speed: 35, points: [[114.21, 22.70], [114.21, 22.72]] },
+          { ID: 6, klass: "Local", lanes: 2, capacity: 900, speed: 25, points: [[114.20, 22.71], [114.22, 22.71]] },
+        ],
+      }),
+    );
+    const stem = path.join(tmp, "prof_taz");
+    const tazRes = runPy(MAKE_TAZ, [
+      "--from-roads", roadsPath,
+      "--profile", "urban_mixed",
+      "--scorer", scorersPath,
+      "--out", stem,
+    ]);
+    assert.equal(tazRes.ok, true);
+    assert.equal(tazRes.profile, "urban_mixed");
+    assert.equal(tazRes.scorer_used, true);
+    assert.equal(tazRes.scorer_edge_applied, true);
+    assert.ok(tazRes.internal_zones >= 1 && tazRes.internal_zones <= 2);
+    assert.equal(tazRes.connector_stats.avoided_fallback_count, 0);
+
+    const ueOut = path.join(tmp, "prof_ue.json");
+    const ueRes = runPy(ANALYSIS, [
+      "--taz", `${stem}.json`,
+      "--profile", "river_barrier_corridor",
+      "--auto-od", "2",
+      "--method", "ue",
+      "--out", ueOut,
+    ]);
+    assert.equal(ueRes.ok, true);
+    assert.equal(ueRes.profile, "river_barrier_corridor");
+    assert.ok(Math.abs(ueRes.bpr_table_used.bridge[0] - 0.2499) < 0.01);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

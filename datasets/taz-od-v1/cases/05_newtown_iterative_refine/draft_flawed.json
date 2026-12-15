@@ -1,0 +1,110 @@
+{
+  "draft_zones": [
+    {
+      "zone_id": 1,
+      "area_km2": 1.6356,
+      "is_sliver": false,
+      "issue": "ok"
+    },
+    {
+      "zone_id": 2,
+      "area_km2": 0.5452,
+      "is_sliver": true,
+      "issue": "sliver_under_0.6km2_should_merge"
+    },
+    {
+      "zone_id": 3,
+      "area_km2": 1.9082,
+      "is_sliver": false,
+      "issue": "ok"
+    },
+    {
+      "zone_id": 4,
+      "area_km2": 1.9082,
+      "is_sliver": false,
+      "issue": "ok"
+    },
+    {
+      "zone_id": 5,
+      "area_km2": 1.6355,
+      "is_sliver": false,
+      "issue": "ok"
+    },
+    {
+      "zone_id": 6,
+      "area_km2": 0.5452,
+      "is_sliver": true,
+      "issue": "sliver_under_0.6km2_should_merge"
+    },
+    {
+      "zone_id": 7,
+      "area_km2": 1.908,
+      "is_sliver": false,
+      "issue": "ok"
+    },
+    {
+      "zone_id": 8,
+      "area_km2": 1.908,
+      "is_sliver": false,
+      "issue": "ok"
+    }
+  ],
+  "draft_connectors": [
+    [
+      1,
+      1,
+      "Arterial",
+      1,
+      "single_connector_only"
+    ],
+    [
+      2,
+      2,
+      "Arterial",
+      1,
+      "single_connector_only"
+    ],
+    [
+      3,
+      3,
+      "Arterial",
+      1,
+      "single_connector_only"
+    ],
+    [
+      4,
+      4,
+      "Arterial",
+      1,
+      "single_connector_only"
+    ],
+    [
+      5,
+      11,
+      "Expressway",
+      0,
+      "illegal_expressway_attachment"
+    ],
+    [
+      6,
+      12,
+      "Expressway",
+      0,
+      "illegal_expressway_attachment"
+    ],
+    [
+      7,
+      13,
+      "Expressway",
+      0,
+      "illegal_expressway_attachment"
+    ],
+    [
+      8,
+      14,
+      "Expressway",
+      0,
+      "illegal_expressway_attachment"
+    ]
+  ]
+}

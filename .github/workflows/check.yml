@@ -30,7 +30,7 @@ jobs:
 
       - name: Compile Python
         run: |
-          python -m py_compile lib/probe.py lib/deliver.py server/server.py server/selftest.py scripts/_staging.py scripts/analysis_shortest_path.py scripts/json_to_shp.py scripts/make_routes.py scripts/make_taz.py scripts/style_overlay.py
+          python -m py_compile lib/probe.py lib/deliver.py server/server.py server/selftest.py scripts/_staging.py scripts/analysis_shortest_path.py scripts/eval_dataset.py scripts/fit_plugin_params.py scripts/json_to_shp.py scripts/make_routes.py scripts/make_taz.py scripts/style_overlay.py
 
       - name: Dry-run npm pack
         run: npm pack --dry-run

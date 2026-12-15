@@ -1,0 +1,13 @@
+{
+  "case_id": "04_river_barrier_concave",
+  "kind": "planner_workflow",
+  "one_way": false,
+  "zones": 6,
+  "internal_zones": 6,
+  "external_zones": 0,
+  "links": 23,
+  "connectors": 14,
+  "od_pairs": 18,
+  "total_trips": 10010,
+  "has_barriers": true
+}

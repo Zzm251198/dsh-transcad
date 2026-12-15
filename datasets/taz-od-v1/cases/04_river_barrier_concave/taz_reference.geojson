@@ -1,0 +1,287 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "name": "South_L_Residential",
+        "zone_type": "internal",
+        "land_use": "residential",
+        "area_km2": 2.9068,
+        "centroid": [
+          114.313,
+          22.708562
+        ],
+        "prod": 2950.0,
+        "attr": 650.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.3,
+              22.704
+            ],
+            [
+              114.3,
+              22.715
+            ],
+            [
+              114.316,
+              22.715
+            ],
+            [
+              114.316,
+              22.709
+            ],
+            [
+              114.332,
+              22.709
+            ],
+            [
+              114.332,
+              22.704
+            ],
+            [
+              114.3,
+              22.704
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "name": "South_Mid_Commercial",
+        "zone_type": "internal",
+        "land_use": "commercial",
+        "area_km2": 1.09,
+        "centroid": [
+          114.324,
+          22.712
+        ],
+        "prod": 2300.0,
+        "attr": 970.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.316,
+              22.709
+            ],
+            [
+              114.316,
+              22.715
+            ],
+            [
+              114.332,
+              22.715
+            ],
+            [
+              114.332,
+              22.709
+            ],
+            [
+              114.316,
+              22.709
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "name": "South_East_Campus",
+        "zone_type": "internal",
+        "land_use": "institutional",
+        "area_km2": 1.9984,
+        "centroid": [
+          114.34,
+          22.7095
+        ],
+        "prod": 2220.0,
+        "attr": 1040.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.332,
+              22.704
+            ],
+            [
+              114.332,
+              22.715
+            ],
+            [
+              114.348,
+              22.715
+            ],
+            [
+              114.348,
+              22.704
+            ],
+            [
+              114.332,
+              22.704
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "name": "North_U_Waterfront",
+        "zone_type": "internal",
+        "land_use": "cbd_core",
+        "area_km2": 2.7248,
+        "centroid": [
+          114.304571,
+          22.728464
+        ],
+        "prod": 1500.0,
+        "attr": 3150.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.3,
+              22.721
+            ],
+            [
+              114.3,
+              22.732
+            ],
+            [
+              114.332,
+              22.732
+            ],
+            [
+              114.332,
+              22.721
+            ],
+            [
+              114.324,
+              22.721
+            ],
+            [
+              114.324,
+              22.728
+            ],
+            [
+              114.308,
+              22.728
+            ],
+            [
+              114.308,
+              22.721
+            ],
+            [
+              114.3,
+              22.721
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "name": "North_Central_ParkHub",
+        "zone_type": "internal",
+        "land_use": "mixed",
+        "area_km2": 1.2716,
+        "centroid": [
+          114.316,
+          22.7245
+        ],
+        "prod": 550.0,
+        "attr": 1450.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.308,
+              22.721
+            ],
+            [
+              114.308,
+              22.728
+            ],
+            [
+              114.324,
+              22.728
+            ],
+            [
+              114.324,
+              22.721
+            ],
+            [
+              114.308,
+              22.721
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "name": "North_East_Tech",
+        "zone_type": "internal",
+        "land_use": "industrial",
+        "area_km2": 1.9982,
+        "centroid": [
+          114.34,
+          22.7265
+        ],
+        "prod": 490.0,
+        "attr": 2750.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.332,
+              22.721
+            ],
+            [
+              114.332,
+              22.732
+            ],
+            [
+              114.348,
+              22.732
+            ],
+            [
+              114.348,
+              22.721
+            ],
+            [
+              114.332,
+              22.721
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

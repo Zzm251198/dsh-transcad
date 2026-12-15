@@ -1,0 +1,718 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 19,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.706
+          ],
+          [
+            114.2325,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 17,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.706
+          ],
+          [
+            114.2325,
+            22.7
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 18,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.706
+          ],
+          [
+            114.24,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "to_node": 22,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.706
+          ],
+          [
+            114.2475,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "to_node": 20,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.706
+          ],
+          [
+            114.2475,
+            22.7
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "to_node": 21,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.706
+          ],
+          [
+            114.255,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "to_node": 25,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.706
+          ],
+          [
+            114.2625,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "to_node": 23,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.706
+          ],
+          [
+            114.2625,
+            22.7
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "to_node": 24,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.706
+          ],
+          [
+            114.27,
+            22.706
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 28,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.718
+          ],
+          [
+            114.2325,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 26,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.718
+          ],
+          [
+            114.2325,
+            22.712
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 27,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.718
+          ],
+          [
+            114.24,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "to_node": 31,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.718
+          ],
+          [
+            114.2475,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "to_node": 29,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.718
+          ],
+          [
+            114.2475,
+            22.712
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "to_node": 30,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.718
+          ],
+          [
+            114.255,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "to_node": 34,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.718
+          ],
+          [
+            114.2625,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "to_node": 32,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.718
+          ],
+          [
+            114.2625,
+            22.712
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "to_node": 33,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.718
+          ],
+          [
+            114.27,
+            22.718
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 7,
+        "to_node": 37,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.73
+          ],
+          [
+            114.2325,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 7,
+        "to_node": 35,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.73
+          ],
+          [
+            114.2325,
+            22.724
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 7,
+        "to_node": 36,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2325,
+            22.73
+          ],
+          [
+            114.24,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 8,
+        "to_node": 40,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.73
+          ],
+          [
+            114.2475,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 8,
+        "to_node": 38,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.73
+          ],
+          [
+            114.2475,
+            22.724
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 8,
+        "to_node": 39,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2475,
+            22.73
+          ],
+          [
+            114.255,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 9,
+        "to_node": 43,
+        "target_klass": "Local",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.73
+          ],
+          [
+            114.2625,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 9,
+        "to_node": 41,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.73
+          ],
+          [
+            114.2625,
+            22.724
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 9,
+        "to_node": 42,
+        "target_klass": "Collector",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.2625,
+            22.73
+          ],
+          [
+            114.27,
+            22.73
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 10,
+        "to_node": 5,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.219,
+            22.712
+          ],
+          [
+            114.225,
+            22.712
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 11,
+        "to_node": 12,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.276,
+            22.724
+          ],
+          [
+            114.27,
+            22.724
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 12,
+        "to_node": 3,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.255,
+            22.694
+          ],
+          [
+            114.255,
+            22.7
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 13,
+        "to_node": 14,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.24,
+            22.742
+          ],
+          [
+            114.24,
+            22.736
+          ]
+        ]
+      }
+    }
+  ]
+}

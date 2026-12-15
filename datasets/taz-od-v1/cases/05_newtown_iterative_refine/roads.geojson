@@ -1,0 +1,643 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R001",
+        "from_node": 1,
+        "to_node": 2,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.18,
+            22.66
+          ],
+          [
+            114.192,
+            22.66
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R002",
+        "from_node": 2,
+        "to_node": 3,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.192,
+            22.66
+          ],
+          [
+            114.196,
+            22.66
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R003",
+        "from_node": 3,
+        "to_node": 4,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.196,
+            22.66
+          ],
+          [
+            114.21,
+            22.66
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R004",
+        "from_node": 4,
+        "to_node": 5,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.21,
+            22.66
+          ],
+          [
+            114.224,
+            22.66
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R005",
+        "from_node": 6,
+        "to_node": 7,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.18,
+            22.672
+          ],
+          [
+            114.192,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R006",
+        "from_node": 7,
+        "to_node": 8,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.192,
+            22.672
+          ],
+          [
+            114.196,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R007",
+        "from_node": 8,
+        "to_node": 9,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.196,
+            22.672
+          ],
+          [
+            114.21,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R008",
+        "from_node": 9,
+        "to_node": 10,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.21,
+            22.672
+          ],
+          [
+            114.224,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R009",
+        "from_node": 11,
+        "to_node": 12,
+        "klass": "Expressway",
+        "lanes": 6,
+        "speed": 80.0,
+        "capacity": 5200.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.18,
+            22.684
+          ],
+          [
+            114.192,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R010",
+        "from_node": 12,
+        "to_node": 13,
+        "klass": "Expressway",
+        "lanes": 6,
+        "speed": 80.0,
+        "capacity": 5200.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.192,
+            22.684
+          ],
+          [
+            114.196,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R011",
+        "from_node": 13,
+        "to_node": 14,
+        "klass": "Expressway",
+        "lanes": 6,
+        "speed": 80.0,
+        "capacity": 5200.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.196,
+            22.684
+          ],
+          [
+            114.21,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R012",
+        "from_node": 14,
+        "to_node": 15,
+        "klass": "Expressway",
+        "lanes": 6,
+        "speed": 80.0,
+        "capacity": 5200.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.21,
+            22.684
+          ],
+          [
+            114.224,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R013",
+        "from_node": 1,
+        "to_node": 6,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.18,
+            22.66
+          ],
+          [
+            114.18,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R014",
+        "from_node": 6,
+        "to_node": 11,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.18,
+            22.672
+          ],
+          [
+            114.18,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R015",
+        "from_node": 2,
+        "to_node": 7,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.192,
+            22.66
+          ],
+          [
+            114.192,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R016",
+        "from_node": 7,
+        "to_node": 12,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.192,
+            22.672
+          ],
+          [
+            114.192,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R017",
+        "from_node": 3,
+        "to_node": 8,
+        "klass": "Collector",
+        "lanes": 2,
+        "speed": 30.0,
+        "capacity": 1200.0,
+        "boundary_role": 0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.196,
+            22.66
+          ],
+          [
+            114.196,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R018",
+        "from_node": 8,
+        "to_node": 13,
+        "klass": "Collector",
+        "lanes": 2,
+        "speed": 30.0,
+        "capacity": 1200.0,
+        "boundary_role": 0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.196,
+            22.672
+          ],
+          [
+            114.196,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R019",
+        "from_node": 4,
+        "to_node": 9,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.21,
+            22.66
+          ],
+          [
+            114.21,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R020",
+        "from_node": 9,
+        "to_node": 14,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.21,
+            22.672
+          ],
+          [
+            114.21,
+            22.684
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R021",
+        "from_node": 5,
+        "to_node": 10,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.224,
+            22.66
+          ],
+          [
+            114.224,
+            22.672
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "R022",
+        "from_node": 10,
+        "to_node": 15,
+        "klass": "Arterial",
+        "lanes": 4,
+        "speed": 45.0,
+        "capacity": 2400.0,
+        "boundary_role": 1,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "one_way": false
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.224,
+            22.672
+          ],
+          [
+            114.224,
+            22.684
+          ]
+        ]
+      }
+    }
+  ]
+}

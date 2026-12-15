@@ -1,0 +1,189 @@
+[
+  {
+    "city": "Berlin-Mitte-Center",
+    "density_tier": "cbd_high_density",
+    "zones": 36,
+    "nodes": 398,
+    "first_thru_node": 37,
+    "total_links": 871,
+    "road_links": 583,
+    "connector_links": 288,
+    "connectors_per_zone_mean": 4,
+    "connectors_per_zone_median": 4.0,
+    "connectors_per_zone_p90": 4.0,
+    "bpr_alphas_used": [
+      1.0
+    ],
+    "bpr_betas_used": [
+      4.0
+    ],
+    "cap_p25_p50_p90": [
+      900.0,
+      900.0,
+      2800.0
+    ],
+    "t0_median_min": 4.6667,
+    "has_ue_flows": false,
+    "vc_p50_p90_max": null,
+    "congested_ratio_vc_ge_1": null
+  },
+  {
+    "city": "Winnipeg",
+    "density_tier": "urban_mixed",
+    "zones": 147,
+    "nodes": 1052,
+    "first_thru_node": 148,
+    "total_links": 2836,
+    "road_links": 2284,
+    "connector_links": 552,
+    "connectors_per_zone_mean": 1.86,
+    "connectors_per_zone_median": 2,
+    "connectors_per_zone_p90": 3.0,
+    "bpr_alphas_used": [
+      0.0
+    ],
+    "bpr_betas_used": [
+      0.0,
+      3.5038,
+      3.6544,
+      3.6596,
+      4.4239,
+      4.4683,
+      4.9287,
+      4.9432
+    ],
+    "cap_p25_p50_p90": [
+      1.0,
+      1.0,
+      1.0
+    ],
+    "t0_median_min": 0.4174,
+    "has_ue_flows": true,
+    "vc_p50_p90_max": null,
+    "congested_ratio_vc_ge_1": null
+  },
+  {
+    "city": "Anaheim",
+    "density_tier": "urban_mixed",
+    "zones": 38,
+    "nodes": 416,
+    "first_thru_node": 39,
+    "total_links": 914,
+    "road_links": 796,
+    "connector_links": 118,
+    "connectors_per_zone_mean": 1.55,
+    "connectors_per_zone_median": 2.0,
+    "connectors_per_zone_p90": 2.0,
+    "bpr_alphas_used": [
+      0.15
+    ],
+    "bpr_betas_used": [
+      4.0
+    ],
+    "cap_p25_p50_p90": [
+      5400.0,
+      5400.0,
+      7200.0
+    ],
+    "t0_median_min": 0.6402,
+    "has_ue_flows": true,
+    "vc_p50_p90_max": [
+      0.1758,
+      0.9299,
+      1.979
+    ],
+    "congested_ratio_vc_ge_1": 0.0729
+  },
+  {
+    "city": "SiouxFalls",
+    "density_tier": "urban_mixed",
+    "zones": 24,
+    "nodes": 24,
+    "first_thru_node": 1,
+    "total_links": 76,
+    "road_links": 76,
+    "connector_links": 0,
+    "connectors_per_zone_mean": null,
+    "connectors_per_zone_median": null,
+    "connectors_per_zone_p90": null,
+    "bpr_alphas_used": [
+      0.15
+    ],
+    "bpr_betas_used": [
+      4.0
+    ],
+    "cap_p25_p50_p90": [
+      4958.1809,
+      5127.5261,
+      23403.4732
+    ],
+    "t0_median_min": 4.0,
+    "has_ue_flows": true,
+    "vc_p50_p90_max": [
+      1.6221,
+      2.1826,
+      2.557
+    ],
+    "congested_ratio_vc_ge_1": 0.7895
+  },
+  {
+    "city": "Chicago-Sketch",
+    "density_tier": "regional_metro",
+    "zones": 387,
+    "nodes": 933,
+    "first_thru_node": 1,
+    "total_links": 2950,
+    "road_links": 2950,
+    "connector_links": 0,
+    "connectors_per_zone_mean": null,
+    "connectors_per_zone_median": null,
+    "connectors_per_zone_p90": null,
+    "bpr_alphas_used": [
+      0.15
+    ],
+    "bpr_betas_used": [
+      4.0
+    ],
+    "cap_p25_p50_p90": [
+      2500.0,
+      5000.0,
+      49500.0
+    ],
+    "t0_median_min": 4.16,
+    "has_ue_flows": true,
+    "vc_p50_p90_max": [
+      0.4736,
+      1.1268,
+      2.429
+    ],
+    "congested_ratio_vc_ge_1": 0.154
+  },
+  {
+    "city": "Eastern-Massachusetts",
+    "density_tier": "regional_corridor",
+    "zones": 74,
+    "nodes": 74,
+    "first_thru_node": 1,
+    "total_links": 258,
+    "road_links": 258,
+    "connector_links": 0,
+    "connectors_per_zone_mean": null,
+    "connectors_per_zone_median": null,
+    "connectors_per_zone_p90": null,
+    "bpr_alphas_used": [
+      0.15
+    ],
+    "bpr_betas_used": [
+      4.0
+    ],
+    "cap_p25_p50_p90": [
+      1860.9925,
+      2188.6768,
+      6293.1276
+    ],
+    "t0_median_min": 0.1305,
+    "has_ue_flows": false,
+    "vc_p50_p90_max": null,
+    "congested_ratio_vc_ge_1": null
+  }
+]

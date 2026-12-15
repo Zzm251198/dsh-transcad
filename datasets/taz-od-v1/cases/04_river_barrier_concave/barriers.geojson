@@ -1,0 +1,40 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "BAR_RIVER",
+        "barrier_type": "river",
+        "name": "Central River"
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.298,
+              22.7165
+            ],
+            [
+              114.298,
+              22.7195
+            ],
+            [
+              114.35,
+              22.7195
+            ],
+            [
+              114.35,
+              22.7165
+            ],
+            [
+              114.298,
+              22.7165
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

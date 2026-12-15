@@ -1,0 +1,208 @@
+{
+  "sources": [
+    "NCHRP Report 716 (TRB, 2012): Travel Demand Forecasting Parameters and Techniques",
+    "Highway Capacity Manual (HCM) & CJJ 37 Urban Road Engineering Design Code",
+    "bstabler/TransportationNetworks (6 cities: Berlin-Mitte-Center, Winnipeg, Anaheim, Chicago-Sketch, EMA, SiouxFalls)"
+  ],
+  "profiles": {
+    "cbd_high_density": {
+      "description": "城市中心区 / CBD 高密度建成区（如深圳福田/龙岗中心、Berlin-Mitte）",
+      "taz_area_km2_range": [
+        0.25,
+        1.5
+      ],
+      "min_area_km2_merge": 0.25,
+      "max_area_km2_split": 2.0,
+      "boundary_classes": [
+        "Expressway",
+        "Arterial"
+      ],
+      "connectors_per_zone": [
+        2,
+        3
+      ],
+      "connector_speed_kmh": 20.0,
+      "connector_forbidden_classes": [
+        "Expressway",
+        "Freeway"
+      ],
+      "external_stations_required": true,
+      "bpr_by_class": {
+        "Expressway": {
+          "alpha": 0.2,
+          "beta": 4.0,
+          "cap_per_lane": 1800,
+          "speed_kmh": 80
+        },
+        "Arterial": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 750,
+          "speed_kmh": 45
+        },
+        "Collector": {
+          "alpha": 0.15,
+          "beta": 3.5,
+          "cap_per_lane": 600,
+          "speed_kmh": 35
+        },
+        "Local": {
+          "alpha": 0.1,
+          "beta": 3.0,
+          "cap_per_lane": 450,
+          "speed_kmh": 25
+        }
+      }
+    },
+    "urban_mixed": {
+      "description": "一般城市建成区 / 综合片区（如 Anaheim、Winnipeg、SiouxFalls）",
+      "taz_area_km2_range": [
+        0.6,
+        3.0
+      ],
+      "min_area_km2_merge": 0.55,
+      "max_area_km2_split": 3.5,
+      "boundary_classes": [
+        "Expressway",
+        "Arterial"
+      ],
+      "connectors_per_zone": [
+        2,
+        3
+      ],
+      "connector_speed_kmh": 25.0,
+      "connector_forbidden_classes": [
+        "Expressway",
+        "Freeway"
+      ],
+      "external_stations_required": true,
+      "bpr_by_class": {
+        "Expressway": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 1900,
+          "speed_kmh": 85
+        },
+        "Arterial": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 800,
+          "speed_kmh": 50
+        },
+        "Collector": {
+          "alpha": 0.15,
+          "beta": 3.5,
+          "cap_per_lane": 650,
+          "speed_kmh": 35
+        },
+        "Local": {
+          "alpha": 0.1,
+          "beta": 3.0,
+          "cap_per_lane": 450,
+          "speed_kmh": 25
+        }
+      }
+    },
+    "suburban_newtown": {
+      "description": "郊区新城 / 组团开发片区（易出现狭长碎块与过境高速）",
+      "taz_area_km2_range": [
+        1.5,
+        6.0
+      ],
+      "min_area_km2_merge": 0.65,
+      "max_area_km2_split": 6.5,
+      "boundary_classes": [
+        "Expressway",
+        "Arterial"
+      ],
+      "connectors_per_zone": [
+        2,
+        4
+      ],
+      "connector_speed_kmh": 30.0,
+      "connector_forbidden_classes": [
+        "Expressway",
+        "Freeway"
+      ],
+      "external_stations_required": true,
+      "bpr_by_class": {
+        "Expressway": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 2000,
+          "speed_kmh": 95
+        },
+        "Arterial": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 850,
+          "speed_kmh": 55
+        },
+        "Collector": {
+          "alpha": 0.15,
+          "beta": 3.5,
+          "cap_per_lane": 650,
+          "speed_kmh": 40
+        },
+        "Local": {
+          "alpha": 0.1,
+          "beta": 3.0,
+          "cap_per_lane": 500,
+          "speed_kmh": 30
+        }
+      }
+    },
+    "river_barrier_corridor": {
+      "description": "跨河/跨铁路阻隔走廊（存在凹多边形小区与桥梁咽喉瓶颈）",
+      "taz_area_km2_range": [
+        0.8,
+        3.5
+      ],
+      "min_area_km2_merge": 0.5,
+      "max_area_km2_split": 4.0,
+      "boundary_classes": [
+        "Expressway",
+        "Arterial",
+        "Bridge"
+      ],
+      "respect_barriers": true,
+      "interior_centroid_method": "pole_of_inaccessibility",
+      "connectors_per_zone": [
+        2,
+        3
+      ],
+      "connector_speed_kmh": 22.0,
+      "connector_forbidden_classes": [
+        "Expressway",
+        "Freeway",
+        "Bridge"
+      ],
+      "bpr_by_class": {
+        "Expressway": {
+          "alpha": 0.2,
+          "beta": 4.0,
+          "cap_per_lane": 1850,
+          "speed_kmh": 80
+        },
+        "Arterial": {
+          "alpha": 0.15,
+          "beta": 4.0,
+          "cap_per_lane": 750,
+          "speed_kmh": 45
+        },
+        "Bridge": {
+          "alpha": 0.25,
+          "beta": 4.5,
+          "cap_per_lane": 800,
+          "speed_kmh": 40
+        },
+        "Collector": {
+          "alpha": 0.15,
+          "beta": 3.5,
+          "cap_per_lane": 600,
+          "speed_kmh": 35
+        }
+      }
+    }
+  }
+}

@@ -3,7 +3,7 @@
   "name": "dsh-transcad",
   "displayName": "dsh-transcad",
   "description": "Drive the installed TransCAD 6.0 desktop app through GISDK COM/macros, build TAZ and Frank-Wolfe UE assignments, export pixel-verified maps, and gate deliverables offline.",
-  "version": "0.29.0",
+  "version": "0.30.0",
   "homepage": "https://github.com/Zzm251198/dsh-transcad",
   "repository": "https://github.com/Zzm251198/dsh-transcad",
   "suggestedPrompts": [

@@ -121,9 +121,33 @@ tc_analysis(
   bpr_params={"expressway": [0.15, 4.0], "arterial": [0.20, 4.0], "collector": [0.25, 3.5], "local": [0.30, 3.0]},
   out=draw/a.json
 )
-#   返回 diagnostics（vc_hotspots V/C>1.5、overloaded_connectors、disconnected_od_pairs、recommended_actions）
+#   返回 diagnostics（bottlenecks_vc_gt_1、vc_hotspots V/C>1.5、overloaded_connectors、disconnected_od_pairs、recommended_actions）
 #   → Agent 可据此调用 tc_make_taz(edit="rewire_connector"|"split"|"merge") 反调小区/连杆再重跑 UE！
 ```
+
+### 真人交通规划师 8 条硬规则与 DPO 纠偏清单（TAZ + OD + UE 必须遵守）
+
+执行任何「路网 → 小区 → 连杆 → Fratar → UE → 出图」任务时，严格按 **初绘 → 指标自检 → 合并碎块/改接违规连杆 → Fratar 平衡 → UE 分配 → 瓶颈诊断 → 交付门禁** 推进，严禁交付机械切分初稿：
+
+1. **分级骨架构面**：仅用 `Expressway / Arterial`（及桥梁/水系/铁路）切分 TAZ 边界，将 `Collector / Local` 留在小区内部作集散毛细管（`tc_make_taz` 在 `from_roads` 模式下默认自动识别分级骨架）。
+2. **尺度均衡与碎块合并**：面积 `< 0.6 km²` 且无独立大型发生吸引源的狭长碎块必须合并（默认 `min_area_km2=0.6` 自动合并，亦可用 `tc_make_taz(edit="merge", taz_json=..., zone_ids=[...])` 手工微调）。
+3. **物理阻隔不跨界**：传 `barriers=barriers.geojson` 自动剔除河道/铁路空洞假面，并严禁任何小区边界与连杆跨越河流/铁路（跨河仅经桥梁路段）。
+4. **ESRI 顺时针外环**：导出 `.shp` 外环 100% 顺时针，防止 TransCAD `ImportShapefile` 报 `inside-out` 丢记录。
+5. **凹多边形内点质心**：严禁使用包围盒中心；对 L 型/U 型凹多边形采用 **Pole of Inaccessibility**（最大内切圆中心 + 可选 POI 夹紧偏移），保证内点率 `100%`。
+6. **合规多连杆**：每个内部小区布设 **2–4 条**连杆（默认 `connectors_per_zone=2`），优先接入 `Collector / Local` 中段，**零直连 `Expressway / Freeway`**；若初稿出现快速路直连，必须调用 `tc_make_taz(edit="rewire_connector", ...)` 改接至主干道/次干道。
+7. **外部虚拟小区**：研究区边界主要对外出入口设置 `external_taz=true` 生成外部小区（`IS_EXT=1`）承载对外与过境 OD。
+8. **四阶段闭环与异常反调**：先用 `fratar_targets` 完成双约束 OD 平衡，再用 `tc_analysis(taz=..., od=..., method="ue", rel_gap=0.001)` 在「质心 + 虚拟阻抗连杆 + 分等级 BPR 路网」联合图（TNTP 路网按需传 `first_thru_node`）上执行共轭 Frank-Wolfe UE；若 `diagnostics` 报 `bottlenecks_vc_gt_1` / `vc_hotspots` / `overloaded_connectors` / `disconnected_od_pairs`，必须回溯修正连杆或小区后再重跑 UE，最终过 `tc_style_overlay` + `tc_verify_image` + `dsh-transcad deliver` 门禁。
+
+> **DPO 高频反例避坑**：① 绝不保留 `< 0.6 km²` 狭长碎块 + 单条快速路直连连杆直接跑分配；② 绝不对 L/U 型小区用包围盒中心并跨河拉连杆；③ 绝不把 4 级路网无差别全切碎且忽略边界外部小区。
+
+### 场景自适应参数模板（`--profile`）与轻量级学习打分器（`--scorer`）
+
+插件内置 4 套由 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合固化的场景模板（位于 `profiles/`），可直接传给 `tc_make_taz` 与 `tc_analysis`：
+- `cbd_high_density`：高密度 CBD（`min_area=0.25 km²`, `max_area=2.0 km²`, `2–3` 连杆, 外部小区必设）
+- `urban_mixed`：一般城市建成区（`min_area=0.55 km²`, `max_area=3.5 km²`, `2–3` 连杆）
+- `suburban_newtown`：郊区新城/组团（`min_area=0.65 km²`, `max_area=6.5 km²`, `2–4` 连杆，防碎块与高速直连）
+- `river_barrier_corridor`：跨河/跨铁路阻隔走廊（`Bridge` 专用拟合 BPR `alpha=0.2499, beta=4.5005`，禁跨阻隔连杆）
+- `scorer="profiles/learned_scorers.json"`：启用纯 Python L2 逻辑回归边分类器（筛选 TAZ 边界骨架）与带 `on_expressway` 硬屏蔽的连杆节点打分器。
 
 配准两条路：知道图的四至就传 `bounds`；只知道两个地物的坐标就传两个控制点，脚本用最小二乘拟合并回报 `residual_degrees`（正北朝上是前提，图被旋转/倾斜时残差会变大而不是悄悄歪掉）。实测两点拟合残差 `1.4e-14` 度，`degrees_per_pixel` 与原拼图完全一致。
 

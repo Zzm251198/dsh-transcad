@@ -1,0 +1,74 @@
+{
+  "profile_name": "suburban_newtown",
+  "schema_version": "1.0.0",
+  "sources": [
+    "NCHRP Report 716 (TRB, 2012): Travel Demand Forecasting Parameters and Techniques",
+    "Highway Capacity Manual (HCM) & CJJ 37 Urban Road Engineering Design Code",
+    "bstabler/TransportationNetworks (6 cities: Berlin-Mitte-Center, Winnipeg, Anaheim, Chicago-Sketch, EMA, SiouxFalls)"
+  ],
+  "description": "郊区新城 / 组团开发片区（易出现狭长碎块与过境高速）",
+  "taz_area_km2_range": [
+    1.5,
+    6.0
+  ],
+  "min_area_km2_merge": 0.65,
+  "max_area_km2_split": 6.5,
+  "boundary_classes": [
+    "Expressway",
+    "Arterial"
+  ],
+  "respect_barriers": true,
+  "interior_centroid_method": "pole_of_inaccessibility",
+  "connectors_per_zone": [
+    2,
+    4
+  ],
+  "default_connectors_k": 2,
+  "connector_speed_kmh": 30.0,
+  "connector_forbidden_classes": [
+    "Expressway",
+    "Freeway"
+  ],
+  "external_stations_required": true,
+  "bpr_by_class": {
+    "Expressway": {
+      "alpha": 0.1508,
+      "beta": 3.9901,
+      "cap_per_lane": 2000,
+      "speed_kmh": 95,
+      "prior_alpha": 0.15,
+      "prior_beta": 4.0
+    },
+    "Arterial": {
+      "alpha": 0.1509,
+      "beta": 3.9916,
+      "cap_per_lane": 850,
+      "speed_kmh": 55,
+      "prior_alpha": 0.15,
+      "prior_beta": 4.0
+    },
+    "Collector": {
+      "alpha": 0.1645,
+      "beta": 2.5,
+      "cap_per_lane": 650,
+      "speed_kmh": 40,
+      "prior_alpha": 0.15,
+      "prior_beta": 3.5
+    },
+    "Local": {
+      "alpha": 0.1,
+      "beta": 3.0004,
+      "cap_per_lane": 500,
+      "speed_kmh": 30,
+      "prior_alpha": 0.1,
+      "prior_beta": 3.0
+    },
+    "Bridge": {
+      "alpha": 0.2499,
+      "beta": 4.5005,
+      "cap_per_lane": 800,
+      "speed_kmh": 40
+    }
+  },
+  "learned_scorers_ref": "learned_scorers.json"
+}

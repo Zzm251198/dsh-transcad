@@ -1,0 +1,127 @@
+[
+  {
+    "id": "sft_01_cbd_hierarchy",
+    "case_id": "03_shenzhen_cbd_hierarchy",
+    "steps": [
+      {
+        "step": 1,
+        "thought": "先核查路网等级分布（Expressway/Arterial/Collector/Local），确定只以快速路与主干道作为小区边界骨架，内部支路留作小区内部毛细管，避免过度碎化。",
+        "tool": "tc_status",
+        "args": {}
+      },
+      {
+        "step": 2,
+        "thought": "基于主干道以上骨架切分 9 个内部交通小区，并在东西南北 4 个对外出入口增设外部小区（EXT_10~13）；连杆严格接入次干道/支路中段，避开北侧与西侧快速路主线。",
+        "tool": "tc_make_taz",
+        "args": {
+          "zones": "datasets/taz-od-v1/cases/03_shenzhen_cbd_hierarchy/taz_reference.geojson",
+          "roads": "datasets/taz-od-v1/cases/03_shenzhen_cbd_hierarchy/roads.geojson",
+          "out": "work/cbd/cbd_taz.shp"
+        }
+      },
+      {
+        "step": 3,
+        "thought": "使用 Fratar 双约束平衡后的 OD 表执行 Frank-Wolfe BPR 用户均衡分配（method='ue', rel_gap=0.001），核查收敛性与最大 V/C。",
+        "tool": "tc_analysis",
+        "args": {
+          "network": "datasets/taz-od-v1/cases/03_shenzhen_cbd_hierarchy/roads.geojson",
+          "od": "datasets/taz-od-v1/cases/03_shenzhen_cbd_hierarchy/od_pairs.json",
+          "method": "ue",
+          "max_iter": 60,
+          "rel_gap": 0.001,
+          "out": "work/cbd/ue_assignment.json"
+        }
+      },
+      {
+        "step": 4,
+        "thought": "将 UE 分配结果渲染为 V/C 分级专题图并核验非空白像素，确认 CBD 核心区干道荷载分布合理。",
+        "tool": "tc_style_overlay",
+        "args": {
+          "network": "work/cbd/ue_assignment.json",
+          "style": "vc",
+          "title": "CBD UE 分配 V/C 专题图",
+          "out": "work/cbd/cbd_vc.png"
+        }
+      },
+      {
+        "step": 5,
+        "thought": "调用 tc_verify_image 核查成图像素统计，再运行离线交付门禁确认产物完整。",
+        "tool": "tc_verify_image",
+        "args": {
+          "path": "work/cbd/cbd_vc.png"
+        }
+      }
+    ]
+  },
+  {
+    "id": "sft_02_river_concave_diagnosis",
+    "case_id": "04_river_barrier_concave",
+    "steps": [
+      {
+        "step": 1,
+        "thought": "先识别物理阻隔（barriers.geojson 中的河流），确保所有交通小区边界与连杆均不跨越河道，跨河交通只能经 3 座桥梁通过。",
+        "tool": "tc_make_taz",
+        "args": {
+          "zones": "datasets/taz-od-v1/cases/04_river_barrier_concave/taz_reference.geojson",
+          "roads": "datasets/taz-od-v1/cases/04_river_barrier_concave/roads.geojson",
+          "out": "work/river/river_taz.shp"
+        }
+      },
+      {
+        "step": 2,
+        "thought": "对 L 型（Zone 1）与 U 型（Zone 4）凹多边形检查质心位置：包围盒中心会落在凹口外，必须采用 Pole-of-Inaccessibility 保证质心在小区内部。",
+        "tool": "tc_analysis",
+        "args": {
+          "network": "datasets/taz-od-v1/cases/04_river_barrier_concave/roads.geojson",
+          "od": "datasets/taz-od-v1/cases/04_river_barrier_concave/od_pairs.json",
+          "method": "ue",
+          "max_iter": 80,
+          "rel_gap": 0.001,
+          "out": "work/river/river_ue.json"
+        }
+      },
+      {
+        "step": 3,
+        "thought": "输出过江通道 V/C 专题图，定位 V/C > 1.0 的拥堵桥梁并给出拓宽或新建跨河通道建议。",
+        "tool": "tc_style_overlay",
+        "args": {
+          "network": "work/river/river_ue.json",
+          "style": "vc",
+          "title": "跨河通道瓶颈诊断 (V/C)",
+          "out": "work/river/river_vc.png"
+        }
+      }
+    ]
+  },
+  {
+    "id": "sft_03_sioux_falls_ue_calibration",
+    "case_id": "01_sioux_falls",
+    "steps": [
+      {
+        "step": 1,
+        "thought": "加载 SiouxFalls 路网与 528 对 OD，执行 Frank-Wolfe UE（one_way=True，因 TNTP 为有向弧）。",
+        "tool": "tc_analysis",
+        "args": {
+          "network": "datasets/taz-od-v1/cases/01_sioux_falls/roads.geojson",
+          "od": "datasets/taz-od-v1/cases/01_sioux_falls/od_pairs.json",
+          "method": "ue",
+          "one_way": true,
+          "max_iter": 100,
+          "rel_gap": 0.001,
+          "out": "work/sf/sf_ue.json"
+        }
+      },
+      {
+        "step": 2,
+        "thought": "输出流量分级图并结合离线脚本核对 GEH 与 R2。",
+        "tool": "tc_style_overlay",
+        "args": {
+          "network": "work/sf/sf_ue.json",
+          "style": "volume",
+          "title": "SiouxFalls UE Flow",
+          "out": "work/sf/sf_flow.png"
+        }
+      }
+    ]
+  }
+]

@@ -14,9 +14,10 @@ TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常�
 - **过程像素校验 + 断点续跑 + 离线三态交付门禁**：
   - `tc_plan_run` 支持 `$map`/`$layer`/`$artifact` 引用、像素差分 `changed` 契约、SHA-256 递归输入指纹缓存与损坏 checkpoint 自动隔离。
   - `dsh-transcad deliver <目录> --require map,png,shp,csv,analysis` 不启动 TransCAD 纯离线核查落盘产物，输出带每文件 SHA-256 的 `delivery.json`，严格区分 **`0` pass / `1` fail / `2` unknown(blocked)**。
+- **场景自适应参数模板（`profiles/`）与轻量级学习打分器**：内置 4 套基于 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合（RMSE `2.18 → 0.051`，-97.6%）固化的场景模板（`cbd_high_density` / `urban_mixed` / `suburban_newtown` / `river_barrier_corridor`），以及纯 Python L2 逻辑回归边界/连杆打分器（`profiles/learned_scorers.json`，快速路硬屏蔽违规率 `0%`）；配套 4 道单调防退化离线回归门禁（`test/planner-regression.test.mjs`），每次改动自动在 `datasets/taz-od-v1` 与 `datasets/param-fitting-v1` 上校验只升不降。
 - **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
 
-**实机验收状态（v0.29.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、9/9 跨工具联动链通过、11/11 离线单测通过。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
+**实机验收状态（v0.30.0，TransCAD 6.0 build 6030）**：53/53 工具实机通过、9/9 跨工具联动链通过、16/16 离线单测与规划师回归门禁通过（`01_sioux_falls` `R²=0.9998`、`02_anaheim` `R²=0.9983`）。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 .antigravity-plugin/  Antigravity 插件清单 + mcp_config.json + hooks.json

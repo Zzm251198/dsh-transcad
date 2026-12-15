@@ -1,0 +1,564 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "name": "South-West Residential",
+        "zone_type": "internal",
+        "land_use": "residential",
+        "area_km2": 2.0439,
+        "centroid": [
+          114.2325,
+          22.706
+        ],
+        "prod": 749.98,
+        "attr": 620.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.225,
+              22.7
+            ],
+            [
+              114.225,
+              22.712
+            ],
+            [
+              114.24,
+              22.712
+            ],
+            [
+              114.24,
+              22.7
+            ],
+            [
+              114.225,
+              22.7
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "name": "South-Central Mixed",
+        "zone_type": "internal",
+        "land_use": "mixed",
+        "area_km2": 2.0439,
+        "centroid": [
+          114.2475,
+          22.706
+        ],
+        "prod": 900.01,
+        "attr": 880.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.24,
+              22.7
+            ],
+            [
+              114.24,
+              22.712
+            ],
+            [
+              114.255,
+              22.712
+            ],
+            [
+              114.255,
+              22.7
+            ],
+            [
+              114.24,
+              22.7
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "name": "South-East Commercial",
+        "zone_type": "internal",
+        "land_use": "commercial",
+        "area_km2": 2.0439,
+        "centroid": [
+          114.2625,
+          22.706
+        ],
+        "prod": 820.01,
+        "attr": 960.01
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.255,
+              22.7
+            ],
+            [
+              114.255,
+              22.712
+            ],
+            [
+              114.27,
+              22.712
+            ],
+            [
+              114.27,
+              22.7
+            ],
+            [
+              114.255,
+              22.7
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "name": "Mid-West Industrial",
+        "zone_type": "internal",
+        "land_use": "industrial",
+        "area_km2": 2.0437,
+        "centroid": [
+          114.2325,
+          22.718
+        ],
+        "prod": 680.0,
+        "attr": 640.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.225,
+              22.712
+            ],
+            [
+              114.225,
+              22.724
+            ],
+            [
+              114.24,
+              22.724
+            ],
+            [
+              114.24,
+              22.712
+            ],
+            [
+              114.225,
+              22.712
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "name": "Central CBD Core",
+        "zone_type": "internal",
+        "land_use": "cbd_core",
+        "area_km2": 2.0437,
+        "centroid": [
+          114.2475,
+          22.718
+        ],
+        "prod": 1450.0,
+        "attr": 1850.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.24,
+              22.712
+            ],
+            [
+              114.24,
+              22.724
+            ],
+            [
+              114.255,
+              22.724
+            ],
+            [
+              114.255,
+              22.712
+            ],
+            [
+              114.24,
+              22.712
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "name": "Mid-East Tech Park",
+        "zone_type": "internal",
+        "land_use": "commercial",
+        "area_km2": 2.0437,
+        "centroid": [
+          114.2625,
+          22.718
+        ],
+        "prod": 1100.01,
+        "attr": 1280.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.255,
+              22.712
+            ],
+            [
+              114.255,
+              22.724
+            ],
+            [
+              114.27,
+              22.724
+            ],
+            [
+              114.27,
+              22.712
+            ],
+            [
+              114.255,
+              22.712
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 7,
+        "name": "North-West Residential",
+        "zone_type": "internal",
+        "land_use": "residential",
+        "area_km2": 2.0436,
+        "centroid": [
+          114.2325,
+          22.73
+        ],
+        "prod": 720.01,
+        "attr": 660.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.225,
+              22.724
+            ],
+            [
+              114.225,
+              22.736
+            ],
+            [
+              114.24,
+              22.736
+            ],
+            [
+              114.24,
+              22.724
+            ],
+            [
+              114.225,
+              22.724
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 8,
+        "name": "North-Central Civic",
+        "zone_type": "internal",
+        "land_use": "cbd_north",
+        "area_km2": 2.0436,
+        "centroid": [
+          114.2475,
+          22.73
+        ],
+        "prod": 959.99,
+        "attr": 1020.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.24,
+              22.724
+            ],
+            [
+              114.24,
+              22.736
+            ],
+            [
+              114.255,
+              22.736
+            ],
+            [
+              114.255,
+              22.724
+            ],
+            [
+              114.24,
+              22.724
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 9,
+        "name": "North-East Mixed",
+        "zone_type": "internal",
+        "land_use": "mixed",
+        "area_km2": 2.0436,
+        "centroid": [
+          114.2625,
+          22.73
+        ],
+        "prod": 800.01,
+        "attr": 760.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.255,
+              22.724
+            ],
+            [
+              114.255,
+              22.736
+            ],
+            [
+              114.27,
+              22.736
+            ],
+            [
+              114.27,
+              22.724
+            ],
+            [
+              114.255,
+              22.724
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 10,
+        "name": "EXT_West_Portal",
+        "zone_type": "external",
+        "land_use": "external_station",
+        "area_km2": 0.2198,
+        "centroid": [
+          114.219,
+          22.712
+        ],
+        "prod": 1300.0,
+        "attr": 1149.99
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.2168,
+              22.7098
+            ],
+            [
+              114.2168,
+              22.7142
+            ],
+            [
+              114.2212,
+              22.7142
+            ],
+            [
+              114.2212,
+              22.7098
+            ],
+            [
+              114.2168,
+              22.7098
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 11,
+        "name": "EXT_East_Portal",
+        "zone_type": "external",
+        "land_use": "external_station",
+        "area_km2": 0.2198,
+        "centroid": [
+          114.276,
+          22.724
+        ],
+        "prod": 1249.98,
+        "attr": 1100.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.2738,
+              22.7218
+            ],
+            [
+              114.2738,
+              22.7262
+            ],
+            [
+              114.2782,
+              22.7262
+            ],
+            [
+              114.2782,
+              22.7218
+            ],
+            [
+              114.2738,
+              22.7218
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 12,
+        "name": "EXT_South_Portal",
+        "zone_type": "external",
+        "land_use": "external_station",
+        "area_km2": 0.2199,
+        "centroid": [
+          114.255,
+          22.694
+        ],
+        "prod": 1050.0,
+        "attr": 980.0
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.2528,
+              22.6918
+            ],
+            [
+              114.2528,
+              22.6962
+            ],
+            [
+              114.2572,
+              22.6962
+            ],
+            [
+              114.2572,
+              22.6918
+            ],
+            [
+              114.2528,
+              22.6918
+            ]
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 13,
+        "name": "EXT_North_Portal",
+        "zone_type": "external",
+        "land_use": "external_station",
+        "area_km2": 0.2198,
+        "centroid": [
+          114.24,
+          22.742
+        ],
+        "prod": 1149.99,
+        "attr": 1029.99
+      },
+      "geometry": {
+        "type": "Polygon",
+        "coordinates": [
+          [
+            [
+              114.2378,
+              22.7398
+            ],
+            [
+              114.2378,
+              22.7442
+            ],
+            [
+              114.2422,
+              22.7442
+            ],
+            [
+              114.2422,
+              22.7398
+            ],
+            [
+              114.2378,
+              22.7398
+            ]
+          ]
+        ]
+      }
+    }
+  ]
+}

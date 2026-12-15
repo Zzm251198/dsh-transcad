@@ -1,0 +1,13 @@
+{
+  "case_id": "05_newtown_iterative_refine",
+  "kind": "planner_workflow",
+  "one_way": false,
+  "zones": 6,
+  "internal_zones": 6,
+  "external_zones": 0,
+  "links": 22,
+  "connectors": 12,
+  "od_pairs": 12,
+  "total_trips": 7860,
+  "has_draft": true
+}

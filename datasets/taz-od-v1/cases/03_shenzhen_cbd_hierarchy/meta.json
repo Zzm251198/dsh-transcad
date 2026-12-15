@@ -1,0 +1,13 @@
+{
+  "case_id": "03_shenzhen_cbd_hierarchy",
+  "kind": "planner_workflow",
+  "one_way": false,
+  "zones": 13,
+  "internal_zones": 9,
+  "external_zones": 4,
+  "links": 78,
+  "connectors": 31,
+  "od_pairs": 156,
+  "total_trips": 12929.99,
+  "has_fratar": true
+}

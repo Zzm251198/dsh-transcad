@@ -1,0 +1,327 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 1,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.313,
+            22.708562
+          ],
+          [
+            114.3,
+            22.704
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 5,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.313,
+            22.708562
+          ],
+          [
+            114.3,
+            22.715
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 1,
+        "to_node": 2,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.313,
+            22.708562
+          ],
+          [
+            114.316,
+            22.704
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "to_node": 6,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.324,
+            22.712
+          ],
+          [
+            114.316,
+            22.715
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 2,
+        "to_node": 7,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.324,
+            22.712
+          ],
+          [
+            114.332,
+            22.715
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "to_node": 3,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.34,
+            22.7095
+          ],
+          [
+            114.332,
+            22.704
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 3,
+        "to_node": 8,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.34,
+            22.7095
+          ],
+          [
+            114.348,
+            22.715
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 9,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.304571,
+            22.728464
+          ],
+          [
+            114.3,
+            22.721
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 14,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.304571,
+            22.728464
+          ],
+          [
+            114.316,
+            22.732
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 4,
+        "to_node": 15,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.304571,
+            22.728464
+          ],
+          [
+            114.332,
+            22.732
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "to_node": 10,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.316,
+            22.7245
+          ],
+          [
+            114.316,
+            22.721
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 5,
+        "to_node": 11,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.316,
+            22.7245
+          ],
+          [
+            114.332,
+            22.721
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "to_node": 12,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.34,
+            22.7265
+          ],
+          [
+            114.348,
+            22.721
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "zone_id": 6,
+        "to_node": 16,
+        "target_klass": "Arterial",
+        "compliant": true,
+        "issue": ""
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            114.34,
+            22.7265
+          ],
+          [
+            114.348,
+            22.732
+          ]
+        ]
+      }
+    }
+  ]
+}

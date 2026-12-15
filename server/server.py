@@ -41,7 +41,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Callable
 
-VERSION = "0.29.0"
+VERSION = "0.30.0"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 #: The vector authoring step. TransCAD cannot be handed a geometry from code, so
@@ -2004,13 +2004,27 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
         argv += ["--min-area-km2", str(float(args["min_area_km2"]))]
     if args.get("max_area_km2") is not None:
         argv += ["--max-area-km2", str(float(args["max_area_km2"]))]
+    if args.get("barriers"):
+        bar_p, _ = resolve_path(str(args["barriers"]), kind="in")
+        if not os.path.exists(bar_p):
+            return {"ok": False, "kind": "missing_file", "message": f"barriers GeoJSON not found: {bar_p}"}
+        argv += ["--barriers", bar_p]
+    if args.get("profile"):
+        argv += ["--profile", str(args["profile"])]
+    if args.get("scorer"):
+        sc_raw = str(args["scorer"])
+        sc_p = sc_raw if os.path.exists(sc_raw) else os.path.join(os.path.dirname(os.path.dirname(__file__)), sc_raw)
+        if not os.path.exists(sc_p):
+            sc_p, _ = resolve_path(sc_raw, kind="in")
+        argv += ["--scorer", sc_p]
     if args.get("poi_weights"):
         poi_p, _ = resolve_path(str(args["poi_weights"]), kind="in")
         if not os.path.exists(poi_p):
             return {"ok": False, "kind": "missing_file", "message": f"POI weights file not found: {poi_p}"}
         argv += ["--poi-weights", poi_p]
-    if args.get("connectors_k") is not None:
-        argv += ["--connectors-k", str(int(args["connectors_k"]))]
+    ck = args.get("connectors_k") if args.get("connectors_k") is not None else args.get("connectors_per_zone")
+    if ck is not None:
+        argv += ["--connectors-k", str(int(ck))]
     if args.get("avoid_classes") is not None:
         ac = args["avoid_classes"]
         ac_str = ",".join(str(c) for c in ac) if isinstance(ac, (list, tuple)) else str(ac)
@@ -2188,6 +2202,10 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
         argv += ["--connector-penalty-min", str(float(args["connector_penalty_min"]))]
     if args.get("connector_capacity") is not None:
         argv += ["--connector-capacity", str(float(args["connector_capacity"]))]
+    if args.get("first_thru_node") is not None:
+        argv += ["--first-thru-node", str(int(args["first_thru_node"]))]
+    if args.get("profile"):
+        argv += ["--profile", str(args["profile"])]
     if args.get("max_iter") is not None:
         argv += ["--max-iter", str(int(args["max_iter"]))]
     if args.get("rel_gap") is not None:
@@ -4534,12 +4552,16 @@ TOOLS: list[dict[str, Any]] = [
                 "from_roads": S("road network JSON; cut one zone per block enclosed by it"),
                 "boundary_classes": {
                     "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
-                    "description": "road/barrier classes used to cut TAZ faces (e.g. 'Expressway,Arterial,Water,Rail'); lower-tier local roads stay inside zones",
+                    "description": "road/barrier classes used to cut TAZ faces (e.g. 'Expressway,Arterial,Water,Rail' or 'all'); auto-hierarchical when omitted",
                 },
-                "min_area_km2": N("auto-merge sliver zones smaller than this area (km2) into adjacent zones"),
+                "barriers": S("GeoJSON of physical barriers (rivers, railways) to drop barrier void faces and forbid barrier-crossing connectors"),
+                "profile": S("scene density profile name (cbd_high_density|urban_mixed|suburban_newtown|river_barrier_corridor) or JSON path"),
+                "scorer": S("learned logistic edge/connector scorer JSON (e.g. profiles/learned_scorers.json)"),
+                "min_area_km2": N("auto-merge sliver zones smaller than this area (km2); default 0.6 in from_roads mode (0 disables)"),
                 "max_area_km2": N("auto-subdivide oversized zones larger than this area (km2) via interior roads or orthogonal bisection"),
                 "poi_weights": S("JSON/GeoJSON of POI or building points with weights to pull centroids strictly inside zones"),
-                "connectors_k": N("compliant mid-link centroid connectors per internal zone (1..4); default 1"),
+                "connectors_k": N("compliant mid-link centroid connectors per internal zone (1..4); default 2"),
+                "connectors_per_zone": N("alias of connectors_k (1..4; default 2)"),
                 "avoid_classes": {
                     "oneOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}],
                     "description": "road classes to avoid for centroid connectors (default avoids expressway/highway/freeway)",
@@ -4635,9 +4657,11 @@ TOOLS: list[dict[str, Any]] = [
                 "trips": N("trips per generated OD pair; default 50"),
                 "speed": N("default free-flow speed km/h; default 40"),
                 "capacity": N("default link capacity (pcu/h) for V/C; default 200"),
-                "connector_speed": N("centroid connector virtual speed km/h; default 15"),
+                "connector_speed": N("centroid connector virtual speed km/h; default 20"),
                 "connector_penalty_min": N("centroid connector virtual access/egress penalty in minutes; default 0.5"),
                 "connector_capacity": N("centroid connector nominal capacity (pcu/h) for overload diagnostics; default 1500"),
+                "first_thru_node": N("first node ID allowed for through-traffic (TNTP FIRST THRU NODE; default 1)"),
+                "profile": S("scene density profile name (cbd_high_density|urban_mixed|suburban_newtown|river_barrier_corridor) or JSON path for fitted per-class BPR"),
                 "snap_m": N("fuse polyline ends and T-junctions within this distance (m); default 15"),
                 "one_way": {"type": "boolean", "description": "treat links as directional; default is two-way"},
                 "geo": S("mosaic JSON, enables the overlay image"),

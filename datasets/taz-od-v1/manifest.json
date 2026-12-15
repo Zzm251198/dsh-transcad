@@ -1,0 +1,11 @@
+{
+  "dataset_id": "dsh-transcad-taz-od-v1",
+  "version": "1.0.0",
+  "cases": [
+    "01_sioux_falls",
+    "02_anaheim",
+    "03_shenzhen_cbd_hierarchy",
+    "04_river_barrier_concave",
+    "05_newtown_iterative_refine"
+  ]
+}

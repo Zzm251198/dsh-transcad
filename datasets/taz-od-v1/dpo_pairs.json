@@ -1,0 +1,71 @@
+[
+  {
+    "id": "dpo_01_sliver_and_expressway_fix",
+    "case_id": "05_newtown_iterative_refine",
+    "prompt": "已对新城路网做完初步面切分，得到 8 个小区（其中 2 个狭长碎块面积 < 0.6 km²，且北排 4 个小区的连杆直接接到了北侧快速路主线）。请按真人交通规划师标准完成修正并说明理由。",
+    "chosen": {
+      "summary": "将 2 个狭长碎块并入相邻西侧街区形成 6 个尺度均衡的小区；将北排小区连杆全部改接至中部主干道节点，并为每个小区配置 2 条合规连杆，彻底消除快速路违规直连。",
+      "taz_file": "datasets/taz-od-v1/cases/05_newtown_iterative_refine/taz_reference.geojson",
+      "connectors_file": "datasets/taz-od-v1/cases/05_newtown_iterative_refine/connectors_reference.geojson",
+      "metrics": {
+        "zones": 6,
+        "sliver_count": 0,
+        "expressway_connector_violations": 0,
+        "min_connectors_per_zone": 2
+      }
+    },
+    "rejected": {
+      "summary": "直接保留全部 8 个机械切分网格，每个小区仅保留 1 条最近顶点连杆（含 4 条快速路直连）并直接跑分配。",
+      "taz_file": "datasets/taz-od-v1/cases/05_newtown_iterative_refine/taz_draft_flawed.geojson",
+      "connectors_file": "datasets/taz-od-v1/cases/05_newtown_iterative_refine/connectors_draft_flawed.geojson",
+      "metrics": {
+        "zones": 8,
+        "sliver_count": 2,
+        "expressway_connector_violations": 4,
+        "min_connectors_per_zone": 1
+      }
+    }
+  },
+  {
+    "id": "dpo_02_concave_interior_centroid",
+    "case_id": "04_river_barrier_concave",
+    "prompt": "为 L 型（Zone 1）与 U 型（Zone 4）凹多边形交通小区生成质心并连接路网。",
+    "chosen": {
+      "rule": "使用 Pole-of-Inaccessibility（多边形最大内切圆中心）确定质心，保证 100% 落于小区内部；且连杆仅连接同岸干道，绝不跨河。",
+      "metrics": {
+        "interior_centroid_rate": 1.0,
+        "barrier_crossing_connectors": 0
+      }
+    },
+    "rejected": {
+      "rule": "直接取外接包围盒中心 (minx+maxx)/2, (miny+maxy)/2 作为质心，导致 L/U 型小区质心落入凹口外部或相邻小区，并连向对岸最近节点。",
+      "metrics": {
+        "interior_centroid_rate": 0.667,
+        "barrier_crossing_connectors": 1
+      }
+    }
+  },
+  {
+    "id": "dpo_03_arterial_skeleton_and_external_stations",
+    "case_id": "03_shenzhen_cbd_hierarchy",
+    "prompt": "面对包含快速路/主干道/次干道/支路的 CBD 路网，如何划分交通小区并处理研究区边界的过境交通？",
+    "chosen": {
+      "rule": "仅以快速路和主干道构成小区边界骨架（9 个内部小区），将支路保留在小区内部作为毛细管；每个内部小区向次干道/支路中段布设 2–3 条连杆（严禁直连快速路）；在东西南北 4 个边界出入口增设外部小区（EXT_10~13）承载对外与过境 OD。",
+      "metrics": {
+        "internal_zones": 9,
+        "external_zones": 4,
+        "expressway_violations": 0,
+        "connectors_per_internal_zone": 3
+      }
+    },
+    "rejected": {
+      "rule": "把全部 4 级道路无差别构面，导致内部支路把街区切碎或拓扑断裂；不设外部小区；每个小区仅拉 1 条最近顶点连杆（误接快速路主线）。",
+      "metrics": {
+        "internal_zones": 2,
+        "external_zones": 0,
+        "expressway_violations": 1,
+        "connectors_per_internal_zone": 1
+      }
+    }
+  }
+]

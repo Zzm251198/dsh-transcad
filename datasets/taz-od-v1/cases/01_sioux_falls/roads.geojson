@@ -1,0 +1,2209 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_1_2",
+        "from_node": 1,
+        "to_node": 2,
+        "klass": "Arterial",
+        "capacity": 25900.20064,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.77042,
+            43.61283
+          ],
+          [
+            -96.71125,
+            43.60581
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_1_3",
+        "from_node": 1,
+        "to_node": 3,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.77042,
+            43.61283
+          ],
+          [
+            -96.7743,
+            43.57296
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_2_1",
+        "from_node": 2,
+        "to_node": 1,
+        "klass": "Arterial",
+        "capacity": 25900.20064,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71125,
+            43.60581
+          ],
+          [
+            -96.77042,
+            43.61283
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_2_6",
+        "from_node": 2,
+        "to_node": 6,
+        "klass": "Arterial",
+        "capacity": 4958.180928,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71125,
+            43.60581
+          ],
+          [
+            -96.71164,
+            43.58759
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_3_1",
+        "from_node": 3,
+        "to_node": 1,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7743,
+            43.57296
+          ],
+          [
+            -96.77042,
+            43.61283
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_3_4",
+        "from_node": 3,
+        "to_node": 4,
+        "klass": "Arterial",
+        "capacity": 17110.52372,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7743,
+            43.57296
+          ],
+          [
+            -96.74717,
+            43.56365
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_3_12",
+        "from_node": 3,
+        "to_node": 12,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7743,
+            43.57296
+          ],
+          [
+            -96.78014,
+            43.54394
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_4_3",
+        "from_node": 4,
+        "to_node": 3,
+        "klass": "Arterial",
+        "capacity": 17110.52372,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74717,
+            43.56365
+          ],
+          [
+            -96.7743,
+            43.57296
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_4_5",
+        "from_node": 4,
+        "to_node": 5,
+        "klass": "Arterial",
+        "capacity": 17782.7941,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74717,
+            43.56365
+          ],
+          [
+            -96.73157,
+            43.56403
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_4_11",
+        "from_node": 4,
+        "to_node": 11,
+        "klass": "Arterial",
+        "capacity": 4908.82673,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74717,
+            43.56365
+          ],
+          [
+            -96.74684,
+            43.54413
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_5_4",
+        "from_node": 5,
+        "to_node": 4,
+        "klass": "Arterial",
+        "capacity": 17782.7941,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73157,
+            43.56403
+          ],
+          [
+            -96.74717,
+            43.56365
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_5_6",
+        "from_node": 5,
+        "to_node": 6,
+        "klass": "Arterial",
+        "capacity": 4947.995469,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73157,
+            43.56403
+          ],
+          [
+            -96.71164,
+            43.58759
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_5_9",
+        "from_node": 5,
+        "to_node": 9,
+        "klass": "Arterial",
+        "capacity": 10000.0,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73157,
+            43.56403
+          ],
+          [
+            -96.73124,
+            43.5486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_6_2",
+        "from_node": 6,
+        "to_node": 2,
+        "klass": "Arterial",
+        "capacity": 4958.180928,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71164,
+            43.58759
+          ],
+          [
+            -96.71125,
+            43.60581
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_6_5",
+        "from_node": 6,
+        "to_node": 5,
+        "klass": "Arterial",
+        "capacity": 4947.995469,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71164,
+            43.58759
+          ],
+          [
+            -96.73157,
+            43.56403
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_6_8",
+        "from_node": 6,
+        "to_node": 8,
+        "klass": "Arterial",
+        "capacity": 4898.587646,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71164,
+            43.58759
+          ],
+          [
+            -96.71138,
+            43.56232
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_7_8",
+        "from_node": 7,
+        "to_node": 8,
+        "klass": "Arterial",
+        "capacity": 7841.81131,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.69342,
+            43.56384
+          ],
+          [
+            -96.71138,
+            43.56232
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_7_18",
+        "from_node": 7,
+        "to_node": 18,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.69342,
+            43.56384
+          ],
+          [
+            -96.69408,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_8_6",
+        "from_node": 8,
+        "to_node": 6,
+        "klass": "Arterial",
+        "capacity": 4898.587646,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.56232
+          ],
+          [
+            -96.71164,
+            43.58759
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_8_7",
+        "from_node": 8,
+        "to_node": 7,
+        "klass": "Arterial",
+        "capacity": 7841.81131,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.56232
+          ],
+          [
+            -96.69342,
+            43.56384
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_8_9",
+        "from_node": 8,
+        "to_node": 9,
+        "klass": "Arterial",
+        "capacity": 5050.193156,
+        "length": 10.0,
+        "free_flow_time": 10.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.56232
+          ],
+          [
+            -96.73124,
+            43.5486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_8_16",
+        "from_node": 8,
+        "to_node": 16,
+        "klass": "Arterial",
+        "capacity": 5045.822583,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.56232
+          ],
+          [
+            -96.71138,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_9_5",
+        "from_node": 9,
+        "to_node": 5,
+        "klass": "Arterial",
+        "capacity": 10000.0,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.5486
+          ],
+          [
+            -96.73157,
+            43.56403
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_9_8",
+        "from_node": 9,
+        "to_node": 8,
+        "klass": "Arterial",
+        "capacity": 5050.193156,
+        "length": 10.0,
+        "free_flow_time": 10.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.5486
+          ],
+          [
+            -96.71138,
+            43.56232
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_9_10",
+        "from_node": 9,
+        "to_node": 10,
+        "klass": "Arterial",
+        "capacity": 13915.78842,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.5486
+          ],
+          [
+            -96.73144,
+            43.54527
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_10_9",
+        "from_node": 10,
+        "to_node": 9,
+        "klass": "Arterial",
+        "capacity": 13915.78842,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73144,
+            43.54527
+          ],
+          [
+            -96.73124,
+            43.5486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_10_11",
+        "from_node": 10,
+        "to_node": 11,
+        "klass": "Arterial",
+        "capacity": 10000.0,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73144,
+            43.54527
+          ],
+          [
+            -96.74684,
+            43.54413
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_10_15",
+        "from_node": 10,
+        "to_node": 15,
+        "klass": "Arterial",
+        "capacity": 13512.00155,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73144,
+            43.54527
+          ],
+          [
+            -96.7315,
+            43.5294
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_10_16",
+        "from_node": 10,
+        "to_node": 16,
+        "klass": "Arterial",
+        "capacity": 4854.917717,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73144,
+            43.54527
+          ],
+          [
+            -96.71138,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_10_17",
+        "from_node": 10,
+        "to_node": 17,
+        "klass": "Arterial",
+        "capacity": 4993.510694,
+        "length": 8.0,
+        "free_flow_time": 8.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73144,
+            43.54527
+          ],
+          [
+            -96.71138,
+            43.54128
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_11_4",
+        "from_node": 11,
+        "to_node": 4,
+        "klass": "Arterial",
+        "capacity": 4908.82673,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74684,
+            43.54413
+          ],
+          [
+            -96.74717,
+            43.56365
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_11_10",
+        "from_node": 11,
+        "to_node": 10,
+        "klass": "Arterial",
+        "capacity": 10000.0,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74684,
+            43.54413
+          ],
+          [
+            -96.73144,
+            43.54527
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_11_12",
+        "from_node": 11,
+        "to_node": 12,
+        "klass": "Arterial",
+        "capacity": 4908.82673,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74684,
+            43.54413
+          ],
+          [
+            -96.78014,
+            43.54394
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_11_14",
+        "from_node": 11,
+        "to_node": 14,
+        "klass": "Arterial",
+        "capacity": 4876.508287,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.74684,
+            43.54413
+          ],
+          [
+            -96.75104,
+            43.52931
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_12_3",
+        "from_node": 12,
+        "to_node": 3,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.78014,
+            43.54394
+          ],
+          [
+            -96.7743,
+            43.57296
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_12_11",
+        "from_node": 12,
+        "to_node": 11,
+        "klass": "Arterial",
+        "capacity": 4908.82673,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.78014,
+            43.54394
+          ],
+          [
+            -96.74684,
+            43.54413
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_12_13",
+        "from_node": 12,
+        "to_node": 13,
+        "klass": "Arterial",
+        "capacity": 25900.20064,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.78014,
+            43.54394
+          ],
+          [
+            -96.79338,
+            43.49071
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_13_12",
+        "from_node": 13,
+        "to_node": 12,
+        "klass": "Arterial",
+        "capacity": 25900.20064,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.79338,
+            43.49071
+          ],
+          [
+            -96.78014,
+            43.54394
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_13_24",
+        "from_node": 13,
+        "to_node": 24,
+        "klass": "Arterial",
+        "capacity": 5091.256152,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.79338,
+            43.49071
+          ],
+          [
+            -96.7492,
+            43.50316
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_14_11",
+        "from_node": 14,
+        "to_node": 11,
+        "klass": "Arterial",
+        "capacity": 4876.508287,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.75104,
+            43.52931
+          ],
+          [
+            -96.74684,
+            43.54413
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_14_15",
+        "from_node": 14,
+        "to_node": 15,
+        "klass": "Arterial",
+        "capacity": 5127.526119,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.75104,
+            43.52931
+          ],
+          [
+            -96.7315,
+            43.5294
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_14_23",
+        "from_node": 14,
+        "to_node": 23,
+        "klass": "Arterial",
+        "capacity": 4924.790605,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.75104,
+            43.52931
+          ],
+          [
+            -96.7509,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_15_10",
+        "from_node": 15,
+        "to_node": 10,
+        "klass": "Arterial",
+        "capacity": 13512.00155,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7315,
+            43.5294
+          ],
+          [
+            -96.73144,
+            43.54527
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_15_14",
+        "from_node": 15,
+        "to_node": 14,
+        "klass": "Arterial",
+        "capacity": 5127.526119,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7315,
+            43.5294
+          ],
+          [
+            -96.75104,
+            43.52931
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_15_19",
+        "from_node": 15,
+        "to_node": 19,
+        "klass": "Arterial",
+        "capacity": 14564.75315,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7315,
+            43.5294
+          ],
+          [
+            -96.71132,
+            43.52959
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_15_22",
+        "from_node": 15,
+        "to_node": 22,
+        "klass": "Arterial",
+        "capacity": 9599.180565,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7315,
+            43.5294
+          ],
+          [
+            -96.73124,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_16_8",
+        "from_node": 16,
+        "to_node": 8,
+        "klass": "Arterial",
+        "capacity": 5045.822583,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54674
+          ],
+          [
+            -96.71138,
+            43.56232
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_16_10",
+        "from_node": 16,
+        "to_node": 10,
+        "klass": "Arterial",
+        "capacity": 4854.917717,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54674
+          ],
+          [
+            -96.73144,
+            43.54527
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_16_17",
+        "from_node": 16,
+        "to_node": 17,
+        "klass": "Arterial",
+        "capacity": 5229.910063,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54674
+          ],
+          [
+            -96.71138,
+            43.54128
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_16_18",
+        "from_node": 16,
+        "to_node": 18,
+        "klass": "Arterial",
+        "capacity": 19679.89671,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54674
+          ],
+          [
+            -96.69408,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_17_10",
+        "from_node": 17,
+        "to_node": 10,
+        "klass": "Arterial",
+        "capacity": 4993.510694,
+        "length": 8.0,
+        "free_flow_time": 8.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54128
+          ],
+          [
+            -96.73144,
+            43.54527
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_17_16",
+        "from_node": 17,
+        "to_node": 16,
+        "klass": "Arterial",
+        "capacity": 5229.910063,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54128
+          ],
+          [
+            -96.71138,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_17_19",
+        "from_node": 17,
+        "to_node": 19,
+        "klass": "Arterial",
+        "capacity": 4823.950831,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71138,
+            43.54128
+          ],
+          [
+            -96.71132,
+            43.52959
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_18_7",
+        "from_node": 18,
+        "to_node": 7,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.69408,
+            43.54674
+          ],
+          [
+            -96.69342,
+            43.56384
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_18_16",
+        "from_node": 18,
+        "to_node": 16,
+        "klass": "Arterial",
+        "capacity": 19679.89671,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.69408,
+            43.54674
+          ],
+          [
+            -96.71138,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_18_20",
+        "from_node": 18,
+        "to_node": 20,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.69408,
+            43.54674
+          ],
+          [
+            -96.71119,
+            43.51533
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_19_15",
+        "from_node": 19,
+        "to_node": 15,
+        "klass": "Arterial",
+        "capacity": 14564.75315,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71132,
+            43.52959
+          ],
+          [
+            -96.7315,
+            43.5294
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_19_17",
+        "from_node": 19,
+        "to_node": 17,
+        "klass": "Arterial",
+        "capacity": 4823.950831,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71132,
+            43.52959
+          ],
+          [
+            -96.71138,
+            43.54128
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_19_20",
+        "from_node": 19,
+        "to_node": 20,
+        "klass": "Arterial",
+        "capacity": 5002.607563,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71132,
+            43.52959
+          ],
+          [
+            -96.71119,
+            43.51533
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_20_18",
+        "from_node": 20,
+        "to_node": 18,
+        "klass": "Arterial",
+        "capacity": 23403.47319,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71119,
+            43.51533
+          ],
+          [
+            -96.69408,
+            43.54674
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_20_19",
+        "from_node": 20,
+        "to_node": 19,
+        "klass": "Arterial",
+        "capacity": 5002.607563,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71119,
+            43.51533
+          ],
+          [
+            -96.71132,
+            43.52959
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_20_21",
+        "from_node": 20,
+        "to_node": 21,
+        "klass": "Arterial",
+        "capacity": 5059.91234,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71119,
+            43.51533
+          ],
+          [
+            -96.73098,
+            43.51049
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_20_22",
+        "from_node": 20,
+        "to_node": 22,
+        "klass": "Arterial",
+        "capacity": 5075.697193,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.71119,
+            43.51533
+          ],
+          [
+            -96.73124,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_21_20",
+        "from_node": 21,
+        "to_node": 20,
+        "klass": "Arterial",
+        "capacity": 5059.91234,
+        "length": 6.0,
+        "free_flow_time": 6.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73098,
+            43.51049
+          ],
+          [
+            -96.71119,
+            43.51533
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_21_22",
+        "from_node": 21,
+        "to_node": 22,
+        "klass": "Arterial",
+        "capacity": 5229.910063,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73098,
+            43.51049
+          ],
+          [
+            -96.73124,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_21_24",
+        "from_node": 21,
+        "to_node": 24,
+        "klass": "Arterial",
+        "capacity": 4885.357564,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73098,
+            43.51049
+          ],
+          [
+            -96.7492,
+            43.50316
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_22_15",
+        "from_node": 22,
+        "to_node": 15,
+        "klass": "Arterial",
+        "capacity": 9599.180565,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.51486
+          ],
+          [
+            -96.7315,
+            43.5294
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_22_20",
+        "from_node": 22,
+        "to_node": 20,
+        "klass": "Arterial",
+        "capacity": 5075.697193,
+        "length": 5.0,
+        "free_flow_time": 5.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.51486
+          ],
+          [
+            -96.71119,
+            43.51533
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_22_21",
+        "from_node": 22,
+        "to_node": 21,
+        "klass": "Arterial",
+        "capacity": 5229.910063,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.51486
+          ],
+          [
+            -96.73098,
+            43.51049
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_22_23",
+        "from_node": 22,
+        "to_node": 23,
+        "klass": "Arterial",
+        "capacity": 5000.0,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.73124,
+            43.51486
+          ],
+          [
+            -96.7509,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_23_14",
+        "from_node": 23,
+        "to_node": 14,
+        "klass": "Arterial",
+        "capacity": 4924.790605,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7509,
+            43.51486
+          ],
+          [
+            -96.75104,
+            43.52931
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_23_22",
+        "from_node": 23,
+        "to_node": 22,
+        "klass": "Arterial",
+        "capacity": 5000.0,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7509,
+            43.51486
+          ],
+          [
+            -96.73124,
+            43.51486
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_23_24",
+        "from_node": 23,
+        "to_node": 24,
+        "klass": "Arterial",
+        "capacity": 5078.508436,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7509,
+            43.51486
+          ],
+          [
+            -96.7492,
+            43.50316
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_24_13",
+        "from_node": 24,
+        "to_node": 13,
+        "klass": "Arterial",
+        "capacity": 5091.256152,
+        "length": 4.0,
+        "free_flow_time": 4.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7492,
+            43.50316
+          ],
+          [
+            -96.79338,
+            43.49071
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_24_21",
+        "from_node": 24,
+        "to_node": 21,
+        "klass": "Arterial",
+        "capacity": 4885.357564,
+        "length": 3.0,
+        "free_flow_time": 3.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7492,
+            43.50316
+          ],
+          [
+            -96.73098,
+            43.51049
+          ]
+        ]
+      }
+    },
+    {
+      "type": "Feature",
+      "properties": {
+        "id": "SF_24_23",
+        "from_node": 24,
+        "to_node": 23,
+        "klass": "Arterial",
+        "capacity": 5078.508436,
+        "length": 2.0,
+        "free_flow_time": 2.0,
+        "bpr_alpha": 0.15,
+        "bpr_beta": 4.0,
+        "speed": 40.0,
+        "one_way": true
+      },
+      "geometry": {
+        "type": "LineString",
+        "coordinates": [
+          [
+            -96.7492,
+            43.50316
+          ],
+          [
+            -96.7509,
+            43.51486
+          ]
+        ]
+      }
+    }
+  ]
+}

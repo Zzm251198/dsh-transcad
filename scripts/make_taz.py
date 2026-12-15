@@ -975,8 +975,15 @@ def zones_from_geojson(path, pois=None):
                 continue
             props = feature.get("properties") or {}
             cx, cy = compute_zone_centroid(ring, pois)[0]
+            ztype = str(prop_of(props, "zone_type", "type", "land_use", default="internal")).strip().lower()
+            is_ext = ztype in ("external", "external_station", "ext")
+            raw_id = prop_of(props, "zone_id", "id", default=len(zones) + 1)
+            try:
+                zid = int(raw_id)
+            except (TypeError, ValueError):
+                zid = len(zones) + 1
             zones.append({
-                "id": len(zones) + 1,
+                "id": zid,
                 "row": 0,
                 "col": 0,
                 "ring": ring,
@@ -984,8 +991,8 @@ def zones_from_geojson(path, pois=None):
                 "cy": cy,
                 "area_km2": round(ring_area_km2(ring), 6),
                 "vertices": len(ring) - 1,
-                "is_external": False,
-                "name": str(props.get("name") or props.get("Name") or props.get("NAME") or f"zone {len(zones) + 1}"),
+                "is_external": is_ext,
+                "name": str(props.get("name") or props.get("Name") or props.get("NAME") or f"zone {zid}"),
             })
     return zones
 
@@ -1025,6 +1032,76 @@ def as_number(value, fallback=0):
 # --------------------------------------------------------------------------- connectors & external TAZ
 
 
+DEFAULT_SKELETON_CLASSES = (
+    "expressway", "freeway", "motorway", "highway",
+    "arterial", "primary", "trunk", "bridge",
+    "water", "river", "rail", "railway",
+    "快速", "高速", "主干", "桥梁", "水系", "铁路",
+)
+MINOR_INTERIOR_CLASSES = (
+    "collector", "secondary", "local", "branch",
+    "residential", "tertiary", "street",
+    "次干", "支路", "街巷",
+)
+
+
+def load_barriers(path):
+    """Load physical barrier geometries (rivers, railways, closed corridors) from GeoJSON."""
+    if not path:
+        return []
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        data = json.load(fh)
+    feats = []
+    if isinstance(data, dict) and data.get("type") == "FeatureCollection":
+        feats = data.get("features") or []
+    elif isinstance(data, dict) and data.get("type") == "Feature":
+        feats = [data]
+    barriers = []
+    for feat in feats:
+        geom = (feat or {}).get("geometry") or {}
+        gt = geom.get("type")
+        coords = geom.get("coordinates") or []
+        if gt == "Polygon" and coords:
+            ring = ensure_closed([(float(p[0]), float(p[1])) for p in coords[0]])
+            if len(ring) >= 4:
+                barriers.append({"is_poly": True, "pts": ring})
+        elif gt == "MultiPolygon":
+            for poly in coords:
+                if poly:
+                    ring = ensure_closed([(float(p[0]), float(p[1])) for p in poly[0]])
+                    if len(ring) >= 4:
+                        barriers.append({"is_poly": True, "pts": ring})
+        elif gt == "LineString" and len(coords) >= 2:
+            barriers.append({"is_poly": False, "pts": [(float(p[0]), float(p[1])) for p in coords]})
+        elif gt == "MultiLineString":
+            for part in coords:
+                if len(part) >= 2:
+                    barriers.append({"is_poly": False, "pts": [(float(p[0]), float(p[1])) for p in part]})
+    return barriers
+
+
+def _point_in_any_barrier(pt, barriers):
+    for bar in barriers or ():
+        if bar["is_poly"] and point_in_ring(pt, bar["pts"]):
+            return True
+    return False
+
+
+def _segment_crosses_barriers(a, b, barriers):
+    if not barriers:
+        return False
+    mid = ((a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5)
+    for bar in barriers:
+        pts = bar["pts"]
+        if bar["is_poly"]:
+            if point_in_ring(mid, pts) or point_in_ring(a, pts) or point_in_ring(b, pts):
+                return True
+        for p1, p2 in zip(pts, pts[1:]):
+            if _seg_intersection(a, b, p1, p2, eps=1e-12) is not None:
+                return True
+    return False
+
+
 def _class_matches(klass, class_list):
     if not class_list:
         return False
@@ -1034,6 +1111,101 @@ def _class_matches(klass, class_list):
         if t and (t == kl or t in kl):
             return True
     return False
+
+
+def _klass_rank(klass):
+    k = str(klass or "").strip().lower()
+    if any(t in k for t in ("expressway", "freeway", "motorway", "highway", "快速", "高速")):
+        return 4.0
+    if any(t in k for t in ("arterial", "primary", "trunk", "bridge", "主干", "桥梁")):
+        return 3.0
+    if any(t in k for t in ("collector", "secondary", "次干")):
+        return 2.0
+    return 1.0
+
+
+def load_profile(name_or_path):
+    """Load a scene profile JSON by bare name (profiles/<name>.json) or file path."""
+    if not name_or_path:
+        return None
+    raw = str(name_or_path).strip()
+    if os.path.isfile(raw):
+        path = raw
+    else:
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        cand = os.path.join(repo_root, "profiles", raw if raw.endswith(".json") else f"{raw}.json")
+        if not os.path.isfile(cand):
+            raise SystemExit(f"profile not found: {raw} (checked {cand})")
+        path = cand
+    with open(path, "r", encoding="utf-8-sig") as fh:
+        return json.load(fh)
+
+
+def load_scorer(path):
+    if not path:
+        return None
+    raw = str(path).strip()
+    if not os.path.isfile(raw):
+        repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+        cand = os.path.join(repo_root, raw)
+        if os.path.isfile(cand):
+            raw = cand
+        else:
+            raise SystemExit(f"scorer file not found: {path}")
+    with open(raw, "r", encoding="utf-8-sig") as fh:
+        return json.load(fh)
+
+
+def _logistic_prob(vec, model, hard_shield_idx=None, hard_penalty=-100.0):
+    mean = model["mean"]
+    std = model["std"]
+    w = model["weights"]
+    z = float(model["bias"])
+    for xi, mi, si, wi in zip(vec, mean, std, w):
+        z += ((float(xi) - float(mi)) / (float(si) if abs(float(si)) > 1e-8 else 1.0)) * float(wi)
+    if hard_shield_idx is not None and float(vec[hard_shield_idx]) >= 0.5:
+        z += float(hard_penalty)
+    z = max(-35.0, min(35.0, z))
+    return 1.0 / (1.0 + math.exp(-z))
+
+
+def classify_boundary_roads_with_scorer(roads, scorer):
+    """Score every road edge using learned logistic regression and split into (boundary_roads, interior_roads)."""
+    model = (scorer or {}).get("edge_boundary_classifier")
+    if not model or not roads:
+        return roads, []
+    deg = _road_vertex_degrees(roads)
+    all_x = [p[0] for rd in roads for p in rd["pts"]]
+    all_y = [p[1] for rd in roads for p in rd["pts"]]
+    min_x, max_x = min(all_x), max(all_x)
+    min_y, max_y = min(all_y), max(all_y)
+    span_x = max(max_x - min_x, 1e-9)
+    span_y = max(max_y - min_y, 1e-9)
+    thresh = float(model.get("threshold", 0.5))
+
+    cut_roads, int_roads = [], []
+    for rd in roads:
+        pts = rd["pts"]
+        u_key = (round(pts[0][0], 6), round(pts[0][1], 6))
+        v_key = (round(pts[-1][0], 6), round(pts[-1][1], 6))
+        mx = 0.5 * (pts[0][0] + pts[-1][0])
+        my = 0.5 * (pts[0][1] + pts[-1][1])
+        dist_ratio = min(
+            (mx - min_x) / span_x, (max_x - mx) / span_x,
+            (my - min_y) / span_y, (max_y - my) / span_y,
+        )
+        kr = _klass_rank(rd.get("klass"))
+        lanes = float(rd.get("lanes") or (6.0 if kr >= 4 else 4.0 if kr >= 3 else 2.0))
+        sp = float(rd.get("speed") or (80.0 if kr >= 4 else 50.0 if kr >= 3 else 35.0 if kr >= 2 else 25.0))
+        cap = float(rd.get("capacity") or (5200.0 if kr >= 4 else 2600.0 if kr >= 3 else 1400.0 if kr >= 2 else 900.0))
+        len_km = line_length_km(pts)
+        feat = [kr, lanes, sp, cap, len_km, float(deg.get(u_key, 2)), float(deg.get(v_key, 2)), max(0.0, dist_ratio)]
+        prob = _logistic_prob(feat, model)
+        if prob >= thresh:
+            cut_roads.append(rd)
+        else:
+            int_roads.append(rd)
+    return cut_roads, int_roads
 
 
 def _road_vertex_degrees(roads):
@@ -1049,13 +1221,15 @@ def _road_vertex_degrees(roads):
     return {k: len(v) for k, v in deg.items()}
 
 
-def select_compliant_connectors(zone, roads, k=1, avoid_classes=DEFAULT_AVOID_CLASSES):
-    """Select k=1..4 connectors from a zone centroid to road mid-links, avoiding expressways & junctions."""
-    k = max(1, min(4, int(k or 1)))
+def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CLASSES, barriers=None, scorer=None):
+    """Select k=1..4 connectors from a zone centroid to road mid-links, avoiding expressways, junctions & barriers."""
+    k = max(1, min(4, int(k or 2)))
     origin = (zone["cx"], zone["cy"])
     ring = zone.get("ring")
     preferred = []
     fallback = []
+    node_model = (scorer or {}).get("connector_node_scorer")
+    deg_map = _road_vertex_degrees(roads) if node_model else None
 
     for rd in roads:
         pts = rd["pts"]
@@ -1069,17 +1243,30 @@ def select_compliant_connectors(zone, roads, k=1, avoid_classes=DEFAULT_AVOID_CL
             q, t, _ = project_point_to_segment(origin, a, b)
             t_mid = max(0.2, min(0.8, t))
             mid_pt = (a[0] + t_mid * (b[0] - a[0]), a[1] + t_mid * (b[1] - a[1]))
+            if _segment_crosses_barriers(origin, mid_pt, barriers):
+                continue
             d_km = haversine_km(origin, mid_pt)
             if d_km < best_d:
                 best_d = d_km
                 best_pt = mid_pt
         if best_pt is None:
             continue
-        # Bonus priority for local/collector roads inside or touching this zone
-        inside_bonus = 0.7 if (ring and point_in_ring(best_pt, ring)) else 1.0
+        is_minor = _class_matches(rd.get("klass"), MINOR_INTERIOR_CLASSES)
+        inside_bonus = 0.65 if (ring and point_in_ring(best_pt, ring)) else (0.85 if is_minor else 1.0)
+        score = best_d * inside_bonus
+        if node_model is not None:
+            kr = _klass_rank(rd.get("klass"))
+            u_deg = deg_map.get((round(pts[0][0], 6), round(pts[0][1], 6)), 2)
+            v_deg = deg_map.get((round(pts[-1][0], 6), round(pts[-1][1], 6)), 2)
+            on_exp = 1.0 if kr >= 4.0 else 0.0
+            nfeat = [kr, kr, 0.5 * (u_deg + v_deg), best_d, on_exp]
+            prob = _logistic_prob(nfeat, node_model, hard_shield_idx=4,
+                                  hard_penalty=float(node_model.get("expressway_hard_penalty", -100.0)))
+            # Lower score is better: combine negative learned probability with distance tie-breaker
+            score = -prob * 2.0 + best_d * 0.5
         angle = math.atan2(best_pt[1] - origin[1], best_pt[0] - origin[0])
         entry = {
-            "score": best_d * inside_bonus,
+            "score": score,
             "len_km": round(best_d, 4),
             "target": (round(best_pt[0], 9), round(best_pt[1], 9)),
             "link_id": rd.get("id"),
@@ -1159,25 +1346,29 @@ def build_external_taz(internal_zones, roads, study_bbox):
                     "link_klass": rd.get("klass", "Road"),
                 })
 
-    # If no degree-1 stubs exist (purely closed perimeter), take outer-most vertices on N/S/E/W edges
+    # If no degree-1 stubs exist (purely closed perimeter), take cardinal mid-edge arterial portals on W/E/S/N
     if not gateways:
         all_endpts = []
         for rd in roads:
             for pt in (rd["pts"][0], rd["pts"][-1]):
                 all_endpts.append((pt, rd))
         cx0, cy0 = (west + east) / 2.0, (south + north) / 2.0
-        for label, key_fn in (
-            ("W", lambda item: item[0][0]),
-            ("E", lambda item: -item[0][0]),
-            ("S", lambda item: item[0][1]),
-            ("N", lambda item: -item[0][1]),
+        for label, side_filter, mid_dist, out_dir in (
+            ("W", lambda p: p[0] <= west + margin_x, lambda p: abs(p[1] - cy0), (-1.0, 0.0)),
+            ("E", lambda p: p[0] >= east - margin_x, lambda p: abs(p[1] - cy0), (1.0, 0.0)),
+            ("S", lambda p: p[1] <= south + margin_y, lambda p: abs(p[0] - cx0), (0.0, -1.0)),
+            ("N", lambda p: p[1] >= north - margin_y, lambda p: abs(p[0] - cx0), (0.0, 1.0)),
         ):
-            pt, rd = min(all_endpts, key=key_fn)
-            tx, ty = pt[0] - cx0, pt[1] - cy0
-            norm = math.hypot(tx, ty) or 1.0
+            cands = [(pt, rd) for pt, rd in all_endpts if side_filter(pt)]
+            if not cands:
+                continue
+            # Prefer arterial portals near the side's midpoint (avoiding corners)
+            art_cands = [(pt, rd) for pt, rd in cands if _class_matches(rd.get("klass"), ("arterial", "primary", "主干"))]
+            pool = art_cands or cands
+            pt, rd = min(pool, key=lambda item: mid_dist(item[0]))
             gateways.append({
                 "pt": pt,
-                "dir": (tx / norm, ty / norm),
+                "dir": out_dir,
                 "link_id": rd.get("id"),
                 "link_rid": rd.get("rid", 0),
                 "link_klass": rd.get("klass", "Road"),
@@ -1365,14 +1556,14 @@ def emit_taz_bundle(stem, zones, roads, connectors_data, meta_extra):
     return summary
 
 
-def build_connectors_for_zones(zones, roads, connectors_k=1, avoid_classes=DEFAULT_AVOID_CLASSES):
+def build_connectors_for_zones(zones, roads, connectors_k=2, avoid_classes=DEFAULT_AVOID_CLASSES, barriers=None, scorer=None):
     conns = []
     if not roads:
         return conns
     for z in zones:
-        if z.get("is_external"):
-            continue
-        hits = select_compliant_connectors(z, roads, k=connectors_k, avoid_classes=avoid_classes)
+        is_ext = bool(z.get("is_external"))
+        k_use = 1 if is_ext else connectors_k
+        hits = select_compliant_connectors(z, roads, k=k_use, avoid_classes=avoid_classes, barriers=barriers, scorer=scorer)
         for h in hits:
             conns.append({
                 "zone_id": z["id"],
@@ -1382,7 +1573,7 @@ def build_connectors_for_zones(zones, roads, connectors_k=1, avoid_classes=DEFAU
                 "link_rid": h["link_rid"],
                 "link_klass": h["link_klass"],
                 "len_km": h["len_km"],
-                "is_external": False,
+                "is_external": is_ext,
                 "mid_link": h["mid_link"],
                 "avoided_fallback": h["avoided_fallback"],
             })
@@ -1427,8 +1618,9 @@ def run_edit(args):
         roads = load_roads(args.roads)
     connectors = list(state.get("connectors_data") or [])
     pois = load_poi_weights(args.poi_weights) if args.poi_weights else None
+    barriers = load_barriers(getattr(args, "barriers", None))
     avoid_classes = [c.strip() for c in args.avoid_classes.split(",") if c.strip()] if args.avoid_classes else list(DEFAULT_AVOID_CLASSES)
-    k = max(1, min(4, int(args.connectors_k or state.get("connectors_k") or 1)))
+    k = max(1, min(4, int(args.connectors_k or state.get("connectors_k") or 2)))
     action = args.edit.strip().lower()
     edit_report = {"action": action}
 
@@ -1459,7 +1651,7 @@ def run_edit(args):
         zones.sort(key=lambda z: z["id"])
         connectors = [c for c in connectors if int(c["zone_id"]) not in wanted]
         if roads:
-            connectors.extend(build_connectors_for_zones([new_zone], roads, connectors_k=k, avoid_classes=avoid_classes))
+            connectors.extend(build_connectors_for_zones([new_zone], roads, connectors_k=k, avoid_classes=avoid_classes, barriers=barriers))
         edit_report.update({"merged_ids": wanted, "resulting_zone_id": keep_id, "new_area_km2": new_zone["area_km2"]})
 
     elif action == "split":
@@ -1504,7 +1696,7 @@ def run_edit(args):
         zones.sort(key=lambda z: z["id"])
         connectors = [c for c in connectors if int(c["zone_id"]) != zid]
         if roads:
-            connectors.extend(build_connectors_for_zones(new_zones, roads, connectors_k=k, avoid_classes=avoid_classes))
+            connectors.extend(build_connectors_for_zones(new_zones, roads, connectors_k=k, avoid_classes=avoid_classes, barriers=barriers))
         edit_report.update({"split_zone_id": zid, "created_zone_ids": [z["id"] for z in new_zones]})
 
     elif action == "rewire_connector":
@@ -1558,7 +1750,7 @@ def run_edit(args):
                 "avoided_fallback": False,
             })
         else:
-            new_conns = build_connectors_for_zones([target], roads, connectors_k=k, avoid_classes=avoid_classes)
+            new_conns = build_connectors_for_zones([target], roads, connectors_k=k, avoid_classes=avoid_classes, barriers=barriers)
         connectors.extend(new_conns)
         edit_report.update({"rewired_zone_id": zid, "new_connectors": len(new_conns)})
     else:
@@ -1583,33 +1775,87 @@ def run(args):
         return run_edit(args)
 
     pois = load_poi_weights(args.poi_weights) if getattr(args, "poi_weights", None) else None
-    boundary_classes = (
-        [c.strip() for c in str(args.boundary_classes).split(",") if c.strip()]
-        if getattr(args, "boundary_classes", None) else []
-    )
-    avoid_classes = (
-        [c.strip() for c in str(args.avoid_classes).split(",") if c.strip()]
-        if getattr(args, "avoid_classes", None) else list(DEFAULT_AVOID_CLASSES)
-    )
-    connectors_k = max(1, min(4, int(getattr(args, "connectors_k", 1) or 1)))
+    barriers = load_barriers(getattr(args, "barriers", None))
+    profile = load_profile(getattr(args, "profile", None))
+    scorer = load_scorer(getattr(args, "scorer", None))
+
+    raw_bc = str(getattr(args, "boundary_classes", None) or "").strip()
+    explicit_all_bc = raw_bc.lower() == "all"
+    if raw_bc and not explicit_all_bc:
+        boundary_classes = [c.strip() for c in raw_bc.split(",") if c.strip()]
+    elif not explicit_all_bc and profile and profile.get("boundary_classes"):
+        boundary_classes = list(profile["boundary_classes"])
+    else:
+        boundary_classes = []
+
+    if getattr(args, "avoid_classes", None):
+        avoid_classes = [c.strip() for c in str(args.avoid_classes).split(",") if c.strip()]
+    elif profile and profile.get("connector_forbidden_classes"):
+        avoid_classes = list(profile["connector_forbidden_classes"])
+    else:
+        avoid_classes = list(DEFAULT_AVOID_CLASSES)
+
+    raw_k = getattr(args, "connectors_k", None)
+    if raw_k is not None:
+        connectors_k = max(1, min(4, int(raw_k)))
+    elif profile and profile.get("default_connectors_k"):
+        connectors_k = max(1, min(4, int(profile["default_connectors_k"])))
+    else:
+        connectors_k = 2
 
     digitised = bool(getattr(args, "zones", None))
     roads = []
     interior_roads = []
+    auto_hierarchy_applied = False
+    scorer_edge_applied = False
+    barrier_voids_dropped = 0
     if getattr(args, "from_roads", None):
         roads = load_roads(args.from_roads)
-        if boundary_classes:
+        if scorer and not raw_bc:
+            cut_roads, interior_roads = classify_boundary_roads_with_scorer(roads, scorer)
+            if cut_roads:
+                scorer_edge_applied = True
+            else:
+                cut_roads = roads
+        elif boundary_classes:
             cut_roads = [r for r in roads if _class_matches(r.get("klass"), boundary_classes)]
             interior_roads = [r for r in roads if not _class_matches(r.get("klass"), boundary_classes)]
             if not cut_roads:
                 raise SystemExit(f"no roads matched --boundary-classes {boundary_classes}")
+        elif not explicit_all_bc:
+            major_roads = [r for r in roads if _class_matches(r.get("klass"), DEFAULT_SKELETON_CLASSES)]
+            minor_roads = [r for r in roads if _class_matches(r.get("klass"), MINOR_INTERIOR_CLASSES)]
+            if major_roads and minor_roads:
+                cut_roads = major_roads
+                interior_roads = minor_roads
+                boundary_classes = ["Expressway", "Arterial", "Bridge"]
+                auto_hierarchy_applied = True
+            else:
+                cut_roads = roads
         else:
             cut_roads = roads
         zones = faces_from_roads(cut_roads, pois=pois)
         if not zones:
+            if auto_hierarchy_applied or scorer_edge_applied:
+                zones = faces_from_roads(roads, pois=pois)
+                auto_hierarchy_applied = False
+                scorer_edge_applied = False
+                boundary_classes = []
+                interior_roads = []
+        if not zones:
             raise SystemExit(
                 "no enclosed blocks in %s - the network needs at least one closed loop"
                 % args.from_roads)
+        if barriers:
+            kept = []
+            for z in zones:
+                if _point_in_any_barrier((z["cx"], z["cy"]), barriers):
+                    barrier_voids_dropped += 1
+                    continue
+                kept.append(z)
+            for idx, z in enumerate(kept, start=1):
+                z["id"] = idx
+            zones = kept
         digitised = True
         xs = [p[0] for z in zones for p in z["ring"]]
         ys = [p[1] for z in zones for p in z["ring"]]
@@ -1646,10 +1892,23 @@ def run(args):
 
     slivers_merged = 0
     oversized_split = 0
-    if getattr(args, "min_area_km2", None):
-        zones, slivers_merged = merge_slivers(zones, float(args.min_area_km2), pois=pois)
-    if getattr(args, "max_area_km2", None):
-        zones, oversized_split = subdivide_oversized(zones, float(args.max_area_km2),
+    raw_min_area = getattr(args, "min_area_km2", None)
+    if raw_min_area is not None:
+        eff_min_area = float(raw_min_area)
+    elif profile and profile.get("min_area_km2_merge") and getattr(args, "from_roads", None):
+        eff_min_area = float(profile["min_area_km2_merge"])
+    elif getattr(args, "from_roads", None):
+        eff_min_area = 0.6
+    else:
+        eff_min_area = 0.0
+    if eff_min_area > 0.0:
+        zones, slivers_merged = merge_slivers(zones, eff_min_area, pois=pois)
+
+    raw_max_area = float(getattr(args, "max_area_km2", 0.0) or 0.0)
+    if raw_max_area <= 0.0 and profile and profile.get("max_area_km2_split") and getattr(args, "from_roads", None):
+        raw_max_area = float(profile["max_area_km2_split"])
+    if raw_max_area > 0.0:
+        zones, oversized_split = subdivide_oversized(zones, raw_max_area,
                                                      interior_roads=interior_roads or roads, pois=pois)
 
     # Guarantee Pole of Inaccessibility / POI-weighted centroids on final rings
@@ -1660,10 +1919,15 @@ def run(args):
         m = cmeta["method"]
         centroid_methods[m] = centroid_methods.get(m, 0) + 1
 
-    connectors_data = build_connectors_for_zones(zones, roads, connectors_k=connectors_k, avoid_classes=avoid_classes)
+    connectors_data = build_connectors_for_zones(
+        zones, roads, connectors_k=connectors_k, avoid_classes=avoid_classes, barriers=barriers, scorer=scorer
+    )
 
     ext_zones, ext_conns = [], []
-    if getattr(args, "external_taz", False) and roads:
+    want_ext = bool(getattr(args, "external_taz", False)) or bool(
+        profile and profile.get("external_stations_required") and getattr(args, "from_roads", None)
+    )
+    if want_ext and roads:
         ext_zones, ext_conns = build_external_taz(zones, roads, (west, south, east, north))
         zones.extend(ext_zones)
         connectors_data.extend(ext_conns)
@@ -1671,15 +1935,22 @@ def run(args):
     stem = os.path.splitext(args.out)[0]
     meta_extra = {
         "source_image": source,
-        "zone_mode": ("hierarchical blocks by boundary_classes" if boundary_classes
+        "zone_mode": ("learned scorer boundary skeleton" if scorer_edge_applied
+                      else "hierarchical blocks by boundary_classes" if boundary_classes
                       else "blocks enclosed by the network" if getattr(args, "from_roads", None)
                       else "digitised polygons" if digitised else "rectangular grid"),
+        "profile": profile.get("profile_name") if profile else None,
+        "scorer_used": bool(scorer),
         "rows": args.rows,
         "cols": args.cols,
         "gap": float(getattr(args, "gap", 0.0) or 0.0),
         "boundary_classes": boundary_classes,
+        "auto_hierarchy_applied": auto_hierarchy_applied,
+        "scorer_edge_applied": scorer_edge_applied,
+        "barrier_voids_dropped": barrier_voids_dropped,
         "avoid_classes": avoid_classes,
         "connectors_k": connectors_k,
+        "min_area_km2_applied": eff_min_area,
         "slivers_merged": slivers_merged,
         "oversized_split": oversized_split,
         "centroid_methods": centroid_methods,
@@ -1703,15 +1974,21 @@ def main(argv=None):
                     help="cut one zone per block enclosed by this road network")
     ap.add_argument("--boundary-classes", dest="boundary_classes",
                     help="comma-separated road/barrier classes used to form TAZ boundaries "
-                         "(e.g. 'Expressway,Arterial,Water,Rail'); local roads stay inside zones")
-    ap.add_argument("--min-area-km2", dest="min_area_km2", type=float, default=0.0,
-                    help="auto-merge sliver zones smaller than this area (km2) into adjacent zones")
+                         "(e.g. 'Expressway,Arterial,Water,Rail', or 'all'); auto-hierarchical when omitted")
+    ap.add_argument("--barriers", dest="barriers",
+                    help="GeoJSON of physical barriers (rivers, railways) to exclude void faces and forbid crossing connectors")
+    ap.add_argument("--profile", dest="profile",
+                    help="scene density profile name (cbd_high_density|urban_mixed|suburban_newtown|river_barrier_corridor) or JSON path")
+    ap.add_argument("--scorer", dest="scorer",
+                    help="learned edge/connector scorer JSON (e.g. profiles/learned_scorers.json)")
+    ap.add_argument("--min-area-km2", dest="min_area_km2", type=float, default=None,
+                    help="auto-merge sliver zones smaller than this area (km2); default 0.6 in --from-roads mode (0 disables)")
     ap.add_argument("--max-area-km2", dest="max_area_km2", type=float, default=0.0,
                     help="auto-subdivide oversized zones larger than this area (km2)")
     ap.add_argument("--poi-weights", dest="poi_weights",
                     help="JSON/GeoJSON of POI or building points with weights to pull centroids inside zones")
-    ap.add_argument("--connectors-k", dest="connectors_k", type=int, default=1,
-                    help="number of centroid connectors per internal zone (1..4); default 1")
+    ap.add_argument("--connectors-k", "--connectors-per-zone", dest="connectors_k", type=int, default=None,
+                    help="number of compliant centroid connectors per internal zone (1..4); default 2")
     ap.add_argument("--avoid-classes", dest="avoid_classes", default="",
                     help="comma-separated road classes to avoid for connectors (default: expressway/highway/freeway)")
     ap.add_argument("--external-taz", dest="external_taz", action="store_true",
