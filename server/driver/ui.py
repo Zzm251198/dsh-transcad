@@ -2,10 +2,10 @@
 from __future__ import annotations
 
 import ctypes
-import ctypes.wintypes
 import os
 from pathlib import Path
 import subprocess
+import sys
 import threading
 import time
 from typing import Any
@@ -13,8 +13,16 @@ from typing import Any
 from server.driver.com import DRIVER
 from server.driver.media import Image, ImageGrab, image_stats
 
-
-WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+_HAS_WIN32_CTYPES = bool(sys.platform == "win32" and hasattr(ctypes, "WinDLL") and hasattr(ctypes, "WINFUNCTYPE"))
+if _HAS_WIN32_CTYPES:
+    try:
+        import ctypes.wintypes  # noqa: F401
+        WNDENUMPROC = ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+    except Exception:
+        _HAS_WIN32_CTYPES = False
+        WNDENUMPROC = None
+else:
+    WNDENUMPROC = None
 
 
 SW_RESTORE = 9
@@ -102,6 +110,8 @@ def _transcad_windows(include_hidden: bool = False) -> list[dict[str, Any]]:
     "TransCAD ..." makes an unrelated window match a substring test, which is
     how the first version of this helper aimed at the harness chat window.
     """
+    if not _HAS_WIN32_CTYPES or WNDENUMPROC is None:
+        return []
     try:
         user32 = ctypes.windll.user32
         user32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
@@ -368,6 +378,8 @@ def _dismiss(hwnd: int, buttons: list[tuple[int, str]]) -> str:
 
 def sweep_dialogs(pid: int | None = None) -> list[dict[str, Any]]:
     """Read every TransCAD modal box, record its text, and click it away."""
+    if not _HAS_WIN32_CTYPES:
+        return []
     user32 = ctypes.WinDLL("user32", use_last_error=True)
     target = _tcw_pid() if pid is None else pid
     captured: list[dict[str, Any]] = []
@@ -413,7 +425,7 @@ def _watchdog_loop() -> None:
 
 def start_watchdog() -> None:
     """Dismiss TransCAD modal boxes in the background so no call can hang forever."""
-    if WATCHDOG.get("started"):
+    if not _HAS_WIN32_CTYPES or WATCHDOG.get("started"):
         return
     WATCHDOG["started"] = True
     threading.Thread(target=_watchdog_loop, daemon=True, name="transcad-dialog-watchdog").start()

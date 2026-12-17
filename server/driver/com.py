@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import json
 import os
 import queue
@@ -126,6 +127,7 @@ class GisdkError(RuntimeError):
         code: int | None = None,
         call_args: tuple[Any, ...] | None = None,
         kind_override: str | None = None,
+        hint: str | None = None,
     ):
         super().__init__(f"{function}: {message}")
         self.function = function
@@ -133,7 +135,7 @@ class GisdkError(RuntimeError):
         self.code = code
         self.call_args = call_args
         self.kind = kind_override or classify(message)
-        self.hint = ERROR_HINTS.get(self.kind)
+        self.hint = hint if hint is not None else ERROR_HINTS.get(self.kind)
 
     def as_dict(self) -> dict[str, Any]:
         out = {
@@ -401,12 +403,19 @@ class Driver:
 
     PROG_IDS = ("TransCAD.AutomationServer", "TransCAD.AutomationServer2")
 
-    def __init__(self, *, watchdog_starter: Callable[[], None] | None = None, use_sta_thread: bool | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        watchdog_starter: Callable[[], None] | None = None,
+        use_sta_thread: bool | None = None,
+        connector: Callable[[str], Any] | None = None,
+    ) -> None:
         self._state_lock = threading.RLock()
         self._app = None
         self._prog_id = None
         self._connected_at = None
         self._watchdog_starter = watchdog_starter
+        self._connector = connector
         self._sta = COMStaExecutor(on_abandon=self.reset)
         if use_sta_thread is None:
             use_sta_thread = (os.environ.get("TRANSCAD_COM_STA_THREAD") or "1").strip().lower() not in ("0", "false", "no")
@@ -420,6 +429,24 @@ class Driver:
     def set_watchdog_starter(self, starter: Callable[[], None] | None) -> None:
         self._watchdog_starter = starter
 
+    def set_connector(self, connector: Callable[[str], Any] | None) -> None:
+        """Inject a custom COM automation connector (e.g. FakeAutomationServer in headless CI)."""
+        with self._state_lock:
+            self._connector = connector
+            self._app = None
+            self._prog_id = None
+            self._connected_at = None
+
+    @contextlib.contextmanager
+    def use_connector(self, connector: Callable[[str], Any]):
+        """Temporarily bind a custom automation connector and restore previous state on exit."""
+        prev = self._connector
+        self.set_connector(connector)
+        try:
+            yield self
+        finally:
+            self.set_connector(prev)
+
     def _run_in_sta(self, fn: Callable[[], Any], *, timeout: float = 120.0) -> Any:
         if self._use_sta:
             return self._sta.submit(fn, timeout=timeout)
@@ -428,12 +455,13 @@ class Driver:
     def _connect_direct(self, prog_id: str | None = None) -> Any:
         if self._app is not None:
             return self._app
-        if win32 is None:
+        connector = self._connector
+        if connector is None and win32 is None:
             raise GisdkError("connect", f"pywin32 is unavailable: {_COM_IMPORT_ERROR}")
         errors = []
         for candidate in ([prog_id] if prog_id else list(self.PROG_IDS)):
             try:
-                self._app = win32.dynamic.Dispatch(candidate)
+                self._app = connector(candidate) if connector is not None else win32.dynamic.Dispatch(candidate)
                 self._prog_id = candidate
                 self._connected_at = time.time()
                 return self._app
