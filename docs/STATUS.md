@@ -1,11 +1,13 @@
 # Status — dsh-transcad
 
-Updated 2026-12-09 · version 0.27.0 · 53 tools · 18 plan steps
+<!-- SSOT:BEGIN status_header -->
+Version `0.31.1` · `54` tools (`4` in Discovery search mode: `49,202 B` → `2,587 B`, -94.7%) · `67` compiled GISDK macros · `93` GISDK functions audited
+<!-- SSOT:END status_header -->
 Engine measured on: TransCAD 6.0 (build 6030), Windows, `C:\Program Files (x86)\TransCAD 6.0\tcw.exe`
 
 This page is the one-screen answer to "what can this plugin actually do". Every claim
 below is a measurement, not a guess; the long-form evidence lives in
-[docs/MACRO-ROUTE.md](MACRO-ROUTE.md) and [docs/coverage.json](coverage.json).
+[docs/LIVE-BRIDGE-ISSUES.md](LIVE-BRIDGE-ISSUES.md), [docs/MACRO-ROUTE.md](MACRO-ROUTE.md), and [docs/coverage.json](coverage.json).
 
 ## Regression check
 
@@ -35,7 +37,7 @@ Both are recorded in the script comments so the next person does not re-diagnose
 | P2-2 plan expressiveness | 55 step tools | `PLAN_TOOLS` |
 | P2-3 no GUI support | `tc_activate` / `tc_screenshot` | `foreground`, PNG stats |
 
-## Tool surface pruned to 53 (0.27.0)
+## Historical milestone: tool surface pruned to 53 (0.27.0) → expanded to 54 with `tc_project` (0.31.x)
 
 Eight tools were removed for a reason each one had already proved by failing. Nothing that
 still carries a verified capability was touched.
@@ -152,8 +154,8 @@ These are "refused on the paths tried", not "impossible in TransCAD".
 | new map from scratch | `Scope(...)` → `The Python instance can not be converted to a COM object` (9 forms); `CreateGeoFile` → `Function undefined.` | clone a `.map` |
 | `AddRecord` / `AddRecords` | layer + field-pair reaches the database and answers `dberr, 901`, after which even `tc_ping` fails | import geometry, or read with `tc_export_table`; both are in `CRASHY_FUNCTIONS` |
 | `CreateTheme` / `ShowTheme` | theme objects build but never attach: `SaveMap` writes 106 034 bytes with and without one, and themed vs base exports are byte-identical (213 004 B / 3 126 colours) | `tc_image_text` labels |
-| `CreateMatrix` | 11 shapes: `Bad row index specification.` / `Required option 'File Name' is missing.` | write the `.mtx` outside, read with `tc_matrix_values` |
-| `OpenTable` | nine table-spec shapes (`layer`, `View\|layer`, `file\|View\|layer`, table types) all answer `Invalid table specification array.` | `tc_export_table` |
+| `CreateMatrix` | 11 shapes: `Bad row index specification.` / `Required option 'File Name' is missing.` | `tc_matrix_create` / `tc_project(action="export_mtx")` now use `CreateMatrixFromView` (`tc_matrix_from_csv` macro) for arbitrary zone IDs & multi-core `.mtx` without a template ceiling |
+| `OpenTable` (layer-spec shapes) | nine layer/view table-spec shapes answer `Invalid table specification array.` | **Partially unblocked (`ready`)**: COM `OpenTable(view, "FFB", [src, null])` (`tc_export_table(kind="ffb")`) & `OpenTable(view, "CSV", [csv, null])` work end-to-end; writable layer tables remain blocked |
 | `CreateFigure` | any second argument except a literal `null` wedges the automation RPC (recovered by `tc_reset` + restart) | `tc_image_text` / `tc_export_image` |
 | `PrintMap` | side effect (real printer / modal), deliberately never probed | `tc_export_image` |
 | record bodies | `GetRecordValues` needs a handle from a selection, and `SelectByQuery` answers `returned an error. (0)` for 9 dialects | fields + counts, or CSV export |
@@ -183,18 +185,27 @@ Escalate in this order — each level costs more than the one before it.
 ## Verify it yourself
 
 ```powershell
-# MCP handshake, tool count, one live render
-& "C:\Users\ZZ\cad-agents\venv-autocad\Scripts\python.exe" -X utf8 `
-  "C:\Users\ZZ\Desktop\插件\dsh-transcad\server\selftest.py"
+# SSOT metadata & documentation drift gate
+python scripts\sync_metadata.py --check
 
-# doctor: probe registry, python, server.py, skill
-node "C:\Users\ZZ\Desktop\插件\dsh-transcad\bin\dsh-transcad.mjs" doctor
+# Native Python unit + red-team regression suite
+npm run test:py
 
-# the twelve audit defects
-& "C:\Users\ZZ\cad-agents\venv-autocad\Scripts\python.exe" -X utf8 `
-  "C:\Users\ZZ\Desktop\插件\_sandbox\audit_recheck.py"
+# Offline contract, TAZ-UE, engine backend & planner regression gates
+npm test
+
+# MCP stdio handshake (full 54-tool & search 4-tool modes)
+npm run test:serve
+
+# doctor: probe registry, python, server.py, skill (Windows with TransCAD)
+node bin\dsh-transcad.mjs doctor
+
+# Live TransCAD COM smoke (Windows with TransCAD 6.0 installed)
+python -X utf8 server\selftest.py
 ```
 
+<!-- SSOT:BEGIN status_coverage_footer -->
 The authoritative function-level matrix is `tc_functions` (`status` filter accepts
 `ready` / `macro` / `blocked` / `untested` / `undefined`): currently
-**ready 50 · macro 10 · blocked 20 · untested 2 · undefined 10** over 92 GISDK names.
+**ready 52 · macro 10 · blocked 19 · untested 2 · undefined 10** over 93 GISDK names.
+<!-- SSOT:END status_coverage_footer -->

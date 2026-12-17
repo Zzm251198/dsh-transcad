@@ -7,19 +7,23 @@
 
 TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常操作高度依赖鼠标交互，且其 6.0 版本 COM 自动化接口仅开放迟到绑定入口 `Function(名称, ...参数)`。`dsh-transcad` 不使用 fragile 的模拟点击，而是以 **COM 迟到绑定 + `rscc` 动态编译 GISDK 宏 + 弹窗看门狗 + 外部几何/UE 求解管线** 构成完整闭环：
 
-- **54 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式 + 企业级安全边界**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `47,129 B` 降至 `2,587 B`（常驻上下文压缩 **94.5%**）；内置 **Dedicated COM STA 独占工作线程**（瞬态 RPC 断线自愈 + `.lok` 锁检测）、异步 `JobManager` 票据队列（`async_mode=true` + `job_status`）、工具安全分级（`TRANSCAD_SAFE_MODE=1` 一键屏蔽高危任意执行逃生舱）与 `TRANSCAD_STRICT_WORKDIR=1` 路径沙箱硬拦截。
+<!-- SSOT:BEGIN readme_surface_bullet -->
+- **54 个 `tc_*` 工具 + 可选 4 入口 Discovery 精简模式 + Secure-by-Default 安全边界**：设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `49,202 B` 降至 `2,587 B`（常驻上下文压缩 **94.7%**）；内置 **Dedicated COM STA 独占工作线程**（瞬态 RPC 断线自愈 + `.lok` 锁检测）、异步 `JobManager` 票据队列（`async_mode=true` + `job_status`）、工具安全分级（**默认开启 `safe_mode`** 拦截高危任意执行逃生舱 `tc_call`/`tc_macro`/`tc_run_macro`/`tc_macro_build`，仅设 `TRANSCAD_ALLOW_RAW_EXEC=1` 或 `TRANSCAD_SAFE_MODE=0` 放行）与**默认开启 `strict_workdir`** 路径沙箱（支持 `TRANSCAD_ALLOWED_DIRS` 读写白名单与 `TRANSCAD_ALLOWED_READ_DIRS` 只读白名单，仅 `TRANSCAD_ALLOW_OUTSIDE_WORKDIR=1` 可关闭）。
+<!-- SSOT:END readme_surface_bullet -->
 - **AequilibraE + GMNS 对齐的高性能进程内后端（`engine/`，零子进程开销）**：
   - **单一数据契约与特征真源（`engine/schema.py` + `engine/features.py`）**：统一 `RoadClass` / `NetworkBundle`、支持 GeoJSON / JSON / SQLite / **GMNS（`node.csv`/`link.csv`/`zone.csv`）** 读写，模型产物强制携带 `feature_schema_version` + `feature_checksum` 防 Training-Serving Skew；
   - **SQLite 单文件拓扑模型库（`engine/project.py`）**：通过 `PRAGMA foreign_keys = ON` 与数据库触发器锁死节点-路段-连杆拓扑完整性（禁止自环、禁止删除被引用节点、节点移动自动同步相邻几何、硬拦截内部小区连杆直连快速路）；
   - **Open Matrix v0.2（`engine/omx.py`）**：原生 HDF5（`h5py`）+ 零依赖 ZIP-NPY 双后端自动魔数识别；
-  - **CSR + Bi-conjugate Frank-Wolfe (BFW) + 完整四阶段 & Quasi-DTA（`engine/graph.py`, `assignment.py`, `network_builder.py`, `demand.py`, `dta.py`）**：自动探测 SciPy C `csgraph` 内核（5,000 节点 19,700 弧 BFW 亚秒收敛 `615ms`），支持路网拓扑清洗（立交保护/毛刺修剪/交叉口聚类）、出行发生吸引 + Skim + 双约束重力分布（`four_step`）、多时段残余排队结转（`dta`）、特定瓶颈路段 OD 溯源（`select_link`）及可选 `Path4GMNS` 外挂适配。
-- **92 个 GISDK 函数实机分级与 64 个编译宏**：`ready 50 / macro 10 / blocked 20 / untested 2 / undefined 10`；新增 COM `OpenTable("FFB")` + `ExportView("CSV")` 直出整表（`tc_export_table(kind="ffb")`），并自动校验无 `>1e15` 错位垃圾值。
+  - **CSR + Bi-conjugate Frank-Wolfe (BFW) + 完整四阶段 & Quasi-DTA（`engine/graph.py`, `assignment.py`, `network_builder.py`, `demand.py`, `dta.py`）**：自动探测 SciPy C `csgraph` 内核（本机 SciPy 参考实测 5,000 节点 19,700 弧 BFW 亚秒收敛 `615ms`；CI 由 `test/test_golden_and_perf.py` 强制校验 Sioux Falls / Anaheim Golden Beckmann 基线与 2,025 节点合成网格 BFW vs FW 性能预算），支持路网拓扑清洗（立交保护/毛刺修剪/交叉口聚类）、出行发生吸引 + Skim + 双约束重力分布（`four_step`）、多时段残余排队结转（`dta`）、特定瓶颈路段 OD 溯源（`select_link`）及可选 `Path4GMNS` 外挂适配。
+<!-- SSOT:BEGIN readme_gisdk_bullet -->
+- **93 个 GISDK 函数实机分级与 67 个编译宏**：`ready 52 / macro 10 / blocked 19 / untested 2 / undefined 10`；新增 COM `OpenTable("FFB")` + `ExportView("CSV")` 直出整表（`tc_export_table(kind="ffb")`），并自动校验无 `>1e15` 错位垃圾值；`CreateMatrixFromView`（`tc_matrix_from_csv` 宏）支持无模板凭空创建任意非连续区号与多 Core `.mtx`。
+<!-- SSOT:END readme_gisdk_bullet -->
 - **分层 TAZ 划分 + 交互式微调原语**：支持 `--boundary-classes`（仅用快速路/主干道/水系/铁路构面，支路留小区内部）、碎面自动合并（`min_area_km2`）、超大面按内部路/正交细分（`max_area_km2`）、**极点内点（Pole of Inaccessibility）+ POI 加权质心**（保证 100% 落于凹多边形内部）、`k=1..4` 合规中段连杆（避开高速/快速路与交叉口端点）、边界出入口自动生成外部小区（`external_taz`），以及 **`merge` / `split` / `rewire_connector`** 增量编辑原语。
 - **TAZ ↔ OD ↔ Fratar ↔ 分等级 BPR UE 联合管线**：将连杆作为带虚拟阻抗的有向边并入分配图（禁止质心过境穿行），支持 `zone_id` 形式 OD 表（`.csv` 方阵/长表、`.json` 及自动桥接原生 TransCAD `.mtx`）、内置 **Fratar 双约束平衡**（前置或 `only_balance` 独立模式）、**分道路等级 BPR 参数表**（快速路/主干道/次干道/支路/连杆）与结构化 **异常诊断 `diagnostics`**（`V/C > 1.5` 热点、连杆过载、未连通 OD 对与可执行的 `merge/split/rewire_connector` 反调建议）。
 - **过程像素校验 + 断点续跑 + 离线三态交付门禁**：
   - `tc_plan_run` 支持 `$map`/`$layer`/`$artifact` 引用、像素差分 `changed` 契约、SHA-256 递归输入指纹缓存与损坏 checkpoint 自动隔离。
   - `dsh-transcad deliver <目录> --require map,png,shp,csv,analysis` 不启动 TransCAD 纯离线核查落盘产物，输出带每文件 SHA-256 的 `delivery.json`，严格区分 **`0` pass / `1` fail / `2` unknown(blocked)**。
-- **场景自适应参数模板（`profiles/`）与轻量级学习打分器**：内置 4 套基于 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合（RMSE `2.18 → 0.051`，-97.6%）固化的场景模板（`cbd_high_density` / `urban_mixed` / `suburban_newtown` / `river_barrier_corridor`），以及纯 Python L2 逻辑回归边界/连杆打分器（`profiles/learned_scorers.json`，快速路硬屏蔽违规率 `0%`）；配套 4 道单调防退化离线回归门禁（`test/planner-regression.test.mjs`），每次改动自动在 `datasets/taz-od-v1` 与 `datasets/param-fitting-v1` 上校验只升不降。
+- **场景自适应参数模板（`profiles/`）与轻量级学习打分器**：内置 4 套基于 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合（5-fold CV RMSE `0.0517`，样本内 RMSE `2.18 → 0.051`）固化的场景模板（`cbd_high_density` / `urban_mixed` / `suburban_newtown` / `river_barrier_corridor`），以及纯 Python L2 逻辑回归边界/连杆打分器（`profiles/learned_scorers.json`，实时 LOCO 泛化验证快速路硬屏蔽违规率 `0%`）；配套 4 道单调防退化离线回归门禁（`test/planner-regression.test.mjs`，Gate 2 实时复算 BPR 5-fold `cv_rmse` 与边/节点 LOCO F1/AUC）。**样本局限透明标注**：`param-fitting-v1` 中 `Bridge` 仅含 `n=3` 条跨河案例样本（采用 3-fold LOO 验证），且案例 `03–05` 为基于工程先验生成的合成曲线（与真实 TNTP 的 Anaheim / SiouxFalls / Chicago-Sketch 路段样本混合），因此生产项目应结合实测卡口流量按需微调。
 - **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
 
 **验收状态（v0.31.1，TransCAD 6.0 build 6030）**：54 工具模块化架构（`server/server.py` 薄入口 + 6 个领域模块 + 进程内直调 `engine/` + 实机验证 `.dbd`/`.mtx` 多 Core 与 `CreateMatrixFromView` 任意区号动态建表桥接）、27/27 Python 原生单测通过（含 16 项红队对抗回归测试、Training-Serving Parity `atol=1e-9`、P1/P0/P2 全覆盖）、20/20 离线契约与规划师回归门禁在英文 Windows `cp1252` 下全绿（`01_sioux_falls` BFW 86 步收敛至 `rel_gap=8.4e-5`、`02_anaheim` `R²=0.9994`）。详细实机联调与卡点记录见 [docs/LIVE-BRIDGE-ISSUES.md](docs/LIVE-BRIDGE-ISSUES.md)，历史验收台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
@@ -29,17 +33,19 @@ TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常�
 .codex-plugin/        Codex 插件清单 + .mcp.json
 cordis.patch.yml      dsh Cordis bundle 注册补丁
 lib/                  Cordis 入口、路径解析、纯读注册表探针、离线三态交付门禁
-gisdk/tc_lib.rsc      64 个 GISDK 宏库（rscc.exe 动态编译）
+gisdk/tc_lib.rsc      67 个 GISDK 宏库（rscc.exe 动态编译）
 engine/               高性能进程内建模后端（schema/network_builder/demand/project/omx/graph/assignment/dta/features/taz/pipeline）
 server/               模块化 MCP 服务端（薄入口 server.py + context + registry + driver/{com,media,ui,helpers} + tools/* 6 域 54 工具）
-scripts/              CLI 薄壳与离线评估/参数拟合/制图辅助脚本
+scripts/              CLI 薄壳、SSOT 元数据漂移门禁（sync_metadata.py）与离线评估/参数拟合/制图辅助脚本
 profiles/             4 套拟合场景参数模板 + 带契约校验指纹的 learned_scorers.json
 bin/dsh-transcad.mjs  doctor / probe / serve / deliver / plan / install / config
 skills/transcad-automation/SKILL.md  Agent 制图与规划师 8 规则 SOP 技能
-test/                 20 项离线契约/规划师门禁（npm test）+ 11 项 Python 原生单测（npm run test:py）+ 双模式握手
+test/                 离线契约/规划师回归门禁（npm test）+ Python 原生核心/红队单测（npm run test:py）+ 双模式握手
 ```
 
-English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 53 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 93.8%), hierarchical TAZ cutting & interactive edits (`merge`/`split`/`rewire_connector`), unified TAZ–OD(`.csv`/`.mtx`)–Fratar–class-BPR Frank-Wolfe UE assignment with anomaly diagnostics, native FFB CSV export, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).
+<!-- SSOT:BEGIN readme_en_summary -->
+English: a cross-host (dsh / Antigravity / Codex / MCP) automation plugin driving TransCAD 6.0 via GISDK COM and compiled macros — 54 `tc_*` tools (or a 4-tool Discovery surface cutting `tools/list` by 94.7% from 49,202 B to 2,587 B), secure-by-default safe mode & strict workdir sandbox, hierarchical TAZ cutting & interactive edits (`merge`/`split`/`rewire_connector`), unified TAZ–OD(`.csv`/`.mtx`/`.omx`)–Fratar–class-BPR Bi-conjugate Frank-Wolfe (BFW) UE assignment with anomaly diagnostics, native FFB CSV export, dynamic `CreateMatrixFromView` multi-core `.mtx` bridge, SHA-256 cached plan execution, pixel-verified outputs, and an offline 3-state delivery gate (`dsh-transcad deliver`).
+<!-- SSOT:END readme_en_summary -->
 
 想直接看能力边界与验收方式，从 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md) 与 [docs/STATUS.md](docs/STATUS.md) 开始。
 
@@ -55,11 +61,11 @@ Three findings shaped the design, each of them measured rather than assumed:
 
 ## Install
 
-Requires Windows, a TransCAD install with the automation server registered, and a Python that can `import win32com.client, PIL`.
+Requires Windows, a TransCAD install with the automation server registered, and a Python that can `import win32com.client, PIL, numpy` (core Python modeling dependencies are declared in `pyproject.toml` and `requirements.txt`).
 
 ```powershell
 cd <this package>
-node bin\dsh-transcad.mjs install --pip     # verifies/installs pywin32 + pillow, writes ~/.dsh/transcad.json
+node bin\dsh-transcad.mjs install --pip     # verifies/installs requirements.txt (numpy + pillow + pywin32), writes ~/.dsh/transcad.json
 node bin\dsh-transcad.mjs doctor            # every check, one line each, ends with an MCP handshake
 ```
 
@@ -78,13 +84,25 @@ and put this package at `~/.dsh/profiles/<name>/node_modules/dsh-transcad` — a
 cmd /c mklink /J "%USERPROFILE%\.dsh\profiles\desktop\node_modules\dsh-transcad" "<this package>"
 ```
 
-Restart dsh: the session gains a `transcad` MCP server and its fifty-three `tc_*` tools. The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
+Restart dsh: the session gains a `transcad` MCP server and its 54 `tc_*` tools (or 4 Discovery meta-tools when `TRANSCAD_DISCOVERY=search`). The server is spawned lazily by the MCP client, which also restarts it on its own: killing the `server.py` process makes the client reconnect within a second and the next tool call lands on fresh code — no dsh restart needed when only `server/server.py` changed. Tool *schemas* are registered at connect time, so a changed tool list needs the reconnect (or a dsh restart) to show up in an existing session.
 
 The skill is discovered the same way `dsh-sw-cad`'s two skills are: `skills/<name>/SKILL.md` inside the package. Discovery happens at dsh start, so a package installed into a live profile adds its MCP tools immediately but its skill only after the next start.
 
 Acceptance evidence for this build is recorded in [docs/VERIFICATION.md](docs/VERIFICATION.md); the audit closure (every item of the external problem list, with its re-check result) is in [docs/AUDIT-CLOSURE.md](docs/AUDIT-CLOSURE.md).
 
-Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANSCAD_ASSUME=transcad` registers even when the registry probe is blind, `TRANSCAD_PYTHON=<path>` pins the interpreter, `TRANSCAD_WORKDIR=<dir>` sets the work directory that relative paths resolve against.
+### Test & CI Verification Boundaries
+
+| Verification Tier | Environment | What It Covers | Commands |
+| --- | --- | --- | --- |
+| **Offline + Headless Mock-COM CI** | `windows-latest` & `ubuntu-latest` (no TransCAD binary or `pywin32` required) | SSOT metadata/docs drift (`scripts/sync_metadata.py --check`), in-process `engine/` (SQLite triggers, OMX v0.2, BFW/FW, DTA, TAZ, Golden UE baselines), security sandbox & red-team tests, plus stateful `FakeAutomationServer` COM/GISDK bridge contracts (`test/test_com_bridge_mock.py`: STA thread affinity, `-2147418111` retry, `.lok` lock detection, `import_dbd`, `import_mtx`, `export_mtx`, `tc_open_map`/`tc_add_layer`/`tc_export_shapefile`/`tc_export_table(ffb)`/`tc_matrix_create`/`tc_matrix_set`) | `python scripts/sync_metadata.py --check`, `npm run test:py`, `npm test`, `npm run test:serve` |
+| **Live TransCAD 6.0 Desktop Smoke** | Local Windows host with licensed TransCAD 6.0 Build 6030 (`TransCAD.AutomationServer`) + `pywin32` | Real COM dispatch, `rscc.exe` macro compilation, pixel diff rendering, real `.dbd`/`.mtx` desktop roundtrips (see [docs/LIVE-BRIDGE-ISSUES.md](docs/LIVE-BRIDGE-ISSUES.md)) | `node bin/dsh-transcad.mjs doctor`, `python -X utf8 server/selftest.py` |
+
+Environment switches:
+- `TRANSCAD_DISABLE=transcad|all` skips registration; `TRANSCAD_ASSUME=transcad` registers even when the registry probe is blind; `TRANSCAD_PYTHON=<path>` pins the interpreter.
+- `TRANSCAD_DISCOVERY=search` reduces `tools/list` to 4 entry tools (`tc_search_tools`, `tc_describe_tool`, `tc_call_tool`, `tc_plan_run`).
+- **Secure-by-default sandbox**:
+  - `safe_mode` is **ON by default** (blocks raw execution escape hatches `tc_call`/`tc_macro`/`tc_run_macro`/`tc_macro_build`); set `TRANSCAD_ALLOW_RAW_EXEC=1` (or `TRANSCAD_SAFE_MODE=0`) to opt in.
+  - `strict_workdir` is **ON by default** (confines paths to `TRANSCAD_WORKDIR` plus built-in read-only `profiles/`); grant extra roots via `TRANSCAD_ALLOWED_DIRS` (read+write) or `TRANSCAD_ALLOWED_READ_DIRS` (read-only), or opt out via `TRANSCAD_ALLOW_OUTSIDE_WORKDIR=1` (or `TRANSCAD_STRICT_WORKDIR=0`).
 
 ## Tools
 
@@ -99,7 +117,7 @@ Environment switches: `TRANSCAD_DISABLE=transcad|all` skips registration, `TRANS
 | Labelling | `tc_image_text` — draw titles/labels onto an exported PNG (`msyh`/`arial`/`times`/`consolas`), because TransCAD annotation text never reaches the pixels |
 | Desktop | `tc_activate`, `tc_screenshot`, `tc_dialogs` |
 | Verification | `tc_verify_image`, `tc_plan_run` |
-| Coverage | `tc_functions` - the 92-name GISDK matrix (arity + status), prose in `docs/COVERAGE.md` |
+| Coverage | `tc_functions` - the 93-name GISDK matrix (arity + status), prose in `docs/COVERAGE.md` |
 | Finished map | `tc_export_image` + `tc_image_text` - one plan from an open map to a titled PNG (`examples/finished-map.json`) |
 
 `tc_plan_run` is the tool a task instruction maps onto: `[{id, tool, args, expect}]`, executed in order, each step timed and verified, stopping at the first failure, journalled to `<journal_dir>/run-<id>.json` (default `<workdir>/.transcad-runs`).
@@ -316,10 +334,7 @@ rule: the currency call wants the opened matrix as argument 1, and the value cal
 ids rather than positions. Verified on the tutorial file `BASEOD.MTX`, cell `("1","1") =
 6712.70751953125`.
 
-`CreateMatrix` still rejects every row-specification shape tried, so a matrix is born as a
-copy of a shipped `.mtx` filled through the `tc_matrix_fill` macro: `tc_matrix_create(ids,
-values, out)` writes the whole n×n block in one call (measured 36 cells, 6×6 read back
-identical).
+`CreateMatrix` still rejects every row-specification shape tried, so historically matrices were created by copying a shipped `.mtx` template. Since v0.31.1, `tc_matrix_create` and `tc_project(action="export_mtx")` default to `CreateMatrixFromView` via the `tc_matrix_from_csv` macro (`OpenTable("CSV")` → `CreateMatrixFromView`), creating brand-new multi-core `.mtx` files with **arbitrary non-contiguous zone IDs** without any template ceiling (verified 4×4 multi-core `[10, 20, 105, 999]` in 18 ms with `0.0` roundtrip diff and 12×12 `144/144` cells). Passing an explicit `template` still uses the legacy copy-and-fill (`tc_matrix_fill`) path.
 
 | `tc_matrix_values` | read a block of cells (rows x columns, both id arrays) |
 | `tc_layer_records` | read record values: field list plus one value row per record |
@@ -333,5 +348,7 @@ anything: `tc_area_draw(map, layer, id, frame=true)` reports the vertex count an
 outline for a visual check. Line and point records have no equivalent generic reader on this
 build - use `tc_export_shapefile(..., rewrite=true)` for those.
 
+<!-- SSOT:BEGIN readme_coverage_footer -->
 `tc_functions()` reports the measured state of every GISDK name the plugin knows
-(50 ready / 10 macro-only / 20 blocked / 2 untested / 10 undefined of 92).
+(52 ready / 10 macro-only / 19 blocked / 2 untested / 10 undefined of 93).
+<!-- SSOT:END readme_coverage_footer -->

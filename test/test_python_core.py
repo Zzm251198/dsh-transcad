@@ -74,42 +74,43 @@ class TestModularServerAndEngine(unittest.TestCase):
             omx_path = os.path.join(td, "cbd.omx")
             db_path = os.path.join(td, "cbd.sqlite")
 
-            with mock.patch.object(
-                modeling, "_run_py_script", side_effect=AssertionError("subprocess should not be called!")
-            ):
-                r_taz = modeling.tool_make_taz({
-                    "from_roads": os.path.join(cdir, "roads.geojson"),
-                    "profile": "cbd_high_density",
-                    "scorer": "profiles/learned_scorers.json",
-                    "out": taz_shp,
-                })
-                self.assertTrue(r_taz["ok"])
-                self.assertGreaterEqual(r_taz["zones"], 9)
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": cdir}):
+                with mock.patch.object(
+                    modeling, "_run_py_script", side_effect=AssertionError("subprocess should not be called!")
+                ):
+                    r_taz = modeling.tool_make_taz({
+                        "from_roads": os.path.join(cdir, "roads.geojson"),
+                        "profile": "cbd_high_density",
+                        "scorer": "profiles/learned_scorers.json",
+                        "out": taz_shp,
+                    })
+                    self.assertTrue(r_taz["ok"])
+                    self.assertGreaterEqual(r_taz["zones"], 9)
 
-                r_omx = modeling.tool_project({
-                    "action": "export_omx",
-                    "od": os.path.join(cdir, "od_pairs.json"),
-                    "omx": omx_path,
-                    "matrix_name": "trips",
-                })
-                self.assertTrue(r_omx["ok"])
+                    r_omx = modeling.tool_project({
+                        "action": "export_omx",
+                        "od": os.path.join(cdir, "od_pairs.json"),
+                        "omx": omx_path,
+                        "matrix_name": "trips",
+                    })
+                    self.assertTrue(r_omx["ok"])
 
-                r_ue = modeling.tool_analysis({
-                    "network": os.path.join(cdir, "roads.geojson"),
-                    "taz": taz_json,
-                    "od": omx_path,
-                    "profile": "cbd_high_density",
-                    "method": "bfw",
-                    "save_project": db_path,
-                    "out": ue_json,
-                })
-                self.assertTrue(r_ue["ok"])
-                self.assertEqual(r_ue["ue"]["algorithm"], "bfw")
-                self.assertTrue(r_ue["ue"]["converged"])
-                self.assertTrue(r_ue["project_saved"]["topology"]["ok"])
+                    r_ue = modeling.tool_analysis({
+                        "network": os.path.join(cdir, "roads.geojson"),
+                        "taz": taz_json,
+                        "od": omx_path,
+                        "profile": "cbd_high_density",
+                        "method": "bfw",
+                        "save_project": db_path,
+                        "out": ue_json,
+                    })
+                    self.assertTrue(r_ue["ok"])
+                    self.assertEqual(r_ue["ue"]["algorithm"], "bfw")
+                    self.assertTrue(r_ue["ue"]["converged"])
+                    self.assertTrue(r_ue["project_saved"]["topology"]["ok"])
 
-                r_val = modeling.tool_project({"action": "validate", "project": db_path})
-                self.assertTrue(r_val["ok"])
+                    r_val = modeling.tool_project({"action": "validate", "project": db_path})
+                    self.assertTrue(r_val["ok"])
 
     def test_training_serving_feature_parity(self):
         import numpy as np
@@ -295,37 +296,38 @@ class TestModularServerAndEngine(unittest.TestCase):
         # End-to-end 4-step pipeline via tc_project(action='four_step')
         cdir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "03_shenzhen_cbd_hierarchy")
         with tempfile.TemporaryDirectory(prefix="dsh-p1-4step-") as td:
-            taz_shp = os.path.join(td, "cbd.shp")
-            r_taz = modeling.tool_make_taz({
-                "from_roads": os.path.join(cdir, "roads.geojson"),
-                "profile": "cbd_high_density",
-                "scorer": "profiles/learned_scorers.json",
-                "out": taz_shp,
-            })
-            self.assertTrue(r_taz["ok"])
-            omx_p = os.path.join(td, "four_step.omx")
-            db_p = os.path.join(td, "four_step.sqlite")
-            fs_res = modeling.tool_project({
-                "action": "four_step",
-                "network": os.path.join(cdir, "roads.geojson"),
-                "taz": os.path.join(td, "cbd.json"),
-                "project": db_p,
-                "omx": omx_p,
-                "profile": "cbd_high_density",
-                "method": "bfw",
-            })
-            self.assertTrue(fs_res["ok"])
-            self.assertTrue(fs_res["gravity"]["ok"])
-            self.assertTrue(fs_res["assignment"]["converged"])
-            omx = open_omx(omx_p)
-            self.assertEqual(set(omx.list_matrices()), {"trips", "skim_time", "skim_congested"})
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": cdir}):
+                taz_shp = os.path.join(td, "cbd.shp")
+                r_taz = modeling.tool_make_taz({
+                    "from_roads": os.path.join(cdir, "roads.geojson"),
+                    "profile": "cbd_high_density",
+                    "scorer": "profiles/learned_scorers.json",
+                    "out": taz_shp,
+                })
+                self.assertTrue(r_taz["ok"])
+                omx_p = os.path.join(td, "four_step.omx")
+                db_p = os.path.join(td, "four_step.sqlite")
+                fs_res = modeling.tool_project({
+                    "action": "four_step",
+                    "network": os.path.join(cdir, "roads.geojson"),
+                    "taz": os.path.join(td, "cbd.json"),
+                    "project": db_p,
+                    "omx": omx_p,
+                    "profile": "cbd_high_density",
+                    "method": "bfw",
+                })
+                self.assertTrue(fs_res["ok"])
+                self.assertTrue(fs_res["gravity"]["ok"])
+                self.assertTrue(fs_res["assignment"]["converged"])
+                omx = open_omx(omx_p)
+                self.assertEqual(set(omx.list_matrices()), {"trips", "skim_time", "skim_congested"})
 
     def test_p0_com_sta_sandbox_safe_mode_and_async_jobs(self):
         import threading
         import time
-        from server.context import resolve_path
+        from server.context import resolve_path, strict_workdir_enabled
         from server.driver.com import COMStaExecutor
-        from server.registry import classify_tool_tier
+        from server.registry import classify_tool_tier, safe_mode_enabled
 
         # 1. Dedicated STA worker thread affinity
         sta = COMStaExecutor()
@@ -334,9 +336,11 @@ class TestModularServerAndEngine(unittest.TestCase):
         self.assertEqual(t1, t2)
         self.assertNotEqual(t1, threading.get_ident())
 
-        # 2. Strict workspace sandbox blocks escaping paths
-        with tempfile.TemporaryDirectory(prefix="dsh-sb-") as td:
-            with mock.patch.dict(os.environ, {"TRANSCAD_STRICT_WORKDIR": "1"}):
+        # 2. Secure-by-default strict workspace sandbox + read-only allowlist vs write blocking + opt-out
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("TRANSCAD_")}
+        with tempfile.TemporaryDirectory(prefix="dsh-sb-") as td, tempfile.TemporaryDirectory(prefix="dsh-ro-") as ro_dir:
+            with mock.patch.dict(os.environ, clean_env, clear=True):
+                self.assertTrue(strict_workdir_enabled())
                 ok_sb, res_sb = invoke_handler_safely(
                     lambda _a: resolve_path(os.path.join(os.path.dirname(td), "escape.json"), workdir=td),
                     {},
@@ -344,8 +348,31 @@ class TestModularServerAndEngine(unittest.TestCase):
                 self.assertFalse(ok_sb)
                 self.assertEqual(res_sb["kind"], "sandbox_violation")
 
-        # 3. Safe mode blocks raw_exec tools but keeps compute/readonly operational
-        with mock.patch.dict(os.environ, {"TRANSCAD_SAFE_MODE": "1"}):
+            with mock.patch.dict(os.environ, {**clean_env, "TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": ro_dir}, clear=True):
+                # Read inside ALLOWED_READ_DIRS succeeds
+                ok_r, _ = invoke_handler_safely(lambda _a: resolve_path(os.path.join(ro_dir, "in.json"), kind="in"), {})
+                self.assertTrue(ok_r)
+                # Write/mutate inside ALLOWED_READ_DIRS is blocked
+                for wkind in ("out", "rw"):
+                    ok_w, res_w = invoke_handler_safely(
+                        lambda _a, k=wkind: resolve_path(os.path.join(ro_dir, "mut.json"), kind=k),
+                        {},
+                    )
+                    self.assertFalse(ok_w)
+                    self.assertEqual(res_w["kind"], "sandbox_violation")
+
+            # Explicit opt-out unlocks outside paths
+            with mock.patch.dict(os.environ, {**clean_env, "TRANSCAD_ALLOW_OUTSIDE_WORKDIR": "1"}, clear=True):
+                self.assertFalse(strict_workdir_enabled())
+                ok_opt, _ = invoke_handler_safely(
+                    lambda _a: resolve_path(os.path.join(os.path.dirname(td), "ok.json"), workdir=td),
+                    {},
+                )
+                self.assertTrue(ok_opt)
+
+        # 3. Secure-by-default safe mode blocks raw_exec unless explicitly opted out
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertTrue(safe_mode_enabled())
             self.assertEqual(classify_tool_tier("tc_call"), "raw_exec")
             ok_raw, res_raw = invoke_handler_safely(lambda _a: {"ok": True}, {}, tool_name="tc_call")
             self.assertFalse(ok_raw)
@@ -353,75 +380,148 @@ class TestModularServerAndEngine(unittest.TestCase):
             ok_cmp, _ = invoke_handler_safely(lambda _a: {"ok": True}, {}, tool_name="tc_project")
             self.assertTrue(ok_cmp)
 
+        with mock.patch.dict(os.environ, {**clean_env, "TRANSCAD_ALLOW_RAW_EXEC": "1"}, clear=True):
+            self.assertFalse(safe_mode_enabled())
+            ok_raw2, _ = invoke_handler_safely(lambda _a: {"ok": True}, {}, tool_name="tc_call")
+            self.assertTrue(ok_raw2)
+
         # 4. Async JobManager via tc_project(action='dta', async_mode=True) -> job_status
         sf_dir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "01_sioux_falls")
         with tempfile.TemporaryDirectory(prefix="dsh-async-") as td:
-            db_p = os.path.join(td, "sf.sqlite")
-            modeling.tool_project({
-                "action": "build",
-                "project": db_p,
-                "network": os.path.join(sf_dir, "roads.geojson"),
-                "one_way": True,
-            })
-            sub = modeling.tool_project({
-                "action": "dta",
-                "project": db_p,
-                "od": os.path.join(sf_dir, "od_pairs.json"),
-                "period_factors": [0.75, 1.25],
-                "async_mode": True,
-            })
-            self.assertTrue(sub["ok"] and sub["async"])
-            st = None
-            for _ in range(100):
-                st = modeling.tool_project({"action": "job_status", "job_id": sub["job_id"]})
-                if st["status"] in ("completed", "failed"):
-                    break
-                time.sleep(0.05)
-            self.assertEqual(st["status"], "completed")
-            self.assertTrue(st["result"]["ok"])
-            self.assertEqual(st["result"]["periods"], 2)
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": sf_dir}):
+                db_p = os.path.join(td, "sf.sqlite")
+                modeling.tool_project({
+                    "action": "build",
+                    "project": db_p,
+                    "network": os.path.join(sf_dir, "roads.geojson"),
+                    "one_way": True,
+                })
+                sub = modeling.tool_project({
+                    "action": "dta",
+                    "project": db_p,
+                    "od": os.path.join(sf_dir, "od_pairs.json"),
+                    "period_factors": [0.75, 1.25],
+                    "async_mode": True,
+                })
+                self.assertTrue(sub["ok"] and sub["async"])
+                st = None
+                for _ in range(100):
+                    st = modeling.tool_project({"action": "job_status", "job_id": sub["job_id"]})
+                    if st["status"] in ("completed", "failed"):
+                        break
+                    time.sleep(0.05)
+                self.assertEqual(st["status"], "completed")
+                self.assertTrue(st["result"]["ok"])
+                self.assertEqual(st["result"]["periods"], 2)
 
     def test_p2_quasi_dta_select_link_and_path4gmns_adapter(self):
         from engine import load_network, load_od, run_path4gmns_optional
 
         sf_dir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "01_sioux_falls")
         with tempfile.TemporaryDirectory(prefix="dsh-p2-") as td:
-            db_p = os.path.join(td, "sf.sqlite")
-            modeling.tool_project({
-                "action": "build",
-                "project": db_p,
-                "network": os.path.join(sf_dir, "roads.geojson"),
-                "one_way": True,
-            })
-            dta = modeling.tool_project({
-                "action": "dta",
-                "project": db_p,
-                "od": os.path.join(sf_dir, "od_pairs.json"),
-                "period_factors": [0.7, 1.2, 1.35, 0.75],
-            })
-            self.assertTrue(dta["ok"])
-            self.assertEqual(dta["periods"], 4)
-            self.assertGreater(dta["max_residual_queue_veh"], 0.0)
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": sf_dir}):
+                db_p = os.path.join(td, "sf.sqlite")
+                modeling.tool_project({
+                    "action": "build",
+                    "project": db_p,
+                    "network": os.path.join(sf_dir, "roads.geojson"),
+                    "one_way": True,
+                })
+                dta = modeling.tool_project({
+                    "action": "dta",
+                    "project": db_p,
+                    "od": os.path.join(sf_dir, "od_pairs.json"),
+                    "period_factors": [0.7, 1.2, 1.35, 0.75],
+                })
+                self.assertTrue(dta["ok"])
+                self.assertEqual(dta["periods"], 4)
+                self.assertGreater(dta["max_residual_queue_veh"], 0.0)
 
-            top_lid = dta["dynamic_bottlenecks"][0]["link_id"]
-            sl = modeling.tool_project({
-                "action": "select_link",
-                "project": db_p,
-                "od": os.path.join(sf_dir, "od_pairs.json"),
-                "target_links": [top_lid],
-            })
-            self.assertTrue(sl["ok"])
-            self.assertGreater(sl["total_selected_trips"], 0.0)
-            self.assertGreater(sl["selected_od_count"], 0)
+                top_lid = dta["dynamic_bottlenecks"][0]["link_id"]
+                sl = modeling.tool_project({
+                    "action": "select_link",
+                    "project": db_p,
+                    "od": os.path.join(sf_dir, "od_pairs.json"),
+                    "target_links": [top_lid],
+                })
+                self.assertTrue(sl["ok"])
+                self.assertGreater(sl["total_selected_trips"], 0.0)
+                self.assertGreater(sl["selected_od_count"], 0)
 
-            # Optional Path4GMNS adapter exports GMNS cleanly even when path4gmns is absent
-            p4 = run_path4gmns_optional(
-                load_network(os.path.join(sf_dir, "roads.geojson"), one_way=True),
-                load_od(os.path.join(sf_dir, "od_pairs.json")),
-                work_dir=os.path.join(td, "p4g"),
+                # Optional Path4GMNS adapter exports GMNS cleanly even when path4gmns is absent
+                p4 = run_path4gmns_optional(
+                    load_network(os.path.join(sf_dir, "roads.geojson"), one_way=True),
+                    load_od(os.path.join(sf_dir, "od_pairs.json")),
+                    work_dir=os.path.join(td, "p4g"),
+                )
+                self.assertTrue(os.path.isfile(p4["gmns_exported"]["demand_csv"]))
+                self.assertTrue(os.path.isfile(p4["gmns_exported"]["link_csv"]))
+
+    def test_p0c_ssot_metadata_sync_detects_and_repairs_drift(self):
+        import pathlib
+        import shutil
+        import scripts.sync_metadata as sm
+
+        # 1. Real repo must pass with zero errors
+        errs, _, ssot = sm.check_metadata(pathlib.Path(REPO_ROOT), write=False)
+        self.assertEqual(errs, [], f"unexpected repo SSOT drift: {errs}")
+        self.assertEqual(ssot["mcp"]["full_tools"], 54)
+        self.assertEqual(ssot["macros"]["count"], 67)
+        self.assertEqual(ssot["coverage"]["actual_total"], 93)
+
+        # 2. Simulated drift in isolated copy must be detected, and write=True repairs marker + counts
+        with tempfile.TemporaryDirectory(prefix="dsh-ssot-") as td:
+            root = pathlib.Path(td)
+            for rel in (
+                "LICENSE",
+                "package.json",
+                "pyproject.toml",
+                ".antigravity-plugin/plugin.json",
+                ".codex-plugin/plugin.json",
+                "server/context.py",
+                "gisdk/tc_lib.rsc",
+                "docs/coverage.json",
+                "docs/COVERAGE.md",
+                "docs/STATUS.md",
+                "docs/方法与陷阱.md",
+                "README.md",
+            ):
+                dst = root / rel
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(pathlib.Path(REPO_ROOT) / rel, dst)
+
+            # Inject marker drift into README.md and count drift into coverage.json
+            readme_p = root / "README.md"
+            readme_p.write_text(
+                readme_p.read_text(encoding="utf-8").replace("49,202 B", "47,129 B"),
+                encoding="utf-8",
             )
-            self.assertTrue(os.path.isfile(p4["gmns_exported"]["demand_csv"]))
-            self.assertTrue(os.path.isfile(p4["gmns_exported"]["link_csv"]))
+            cov_p = root / "docs" / "coverage.json"
+            cov_p.write_text(
+                cov_p.read_text(encoding="utf-8").replace('"total": 93', '"total": 92'),
+                encoding="utf-8",
+            )
+
+            drifted_errs, _, _ = sm.check_metadata(root, write=False)
+            self.assertTrue(any("DOC_DRIFT" in e for e in drifted_errs), drifted_errs)
+            self.assertTrue(any("STALE_DOC_TOKEN" in e for e in drifted_errs), drifted_errs)
+            self.assertTrue(any("COVERAGE_COUNT_DRIFT" in e for e in drifted_errs), drifted_errs)
+
+            # Repair via write=True
+            _, updated, _ = sm.check_metadata(root, write=True)
+            self.assertIn("README.md", updated)
+            self.assertIn("docs/coverage.json", updated)
+            repaired_errs, _, _ = sm.check_metadata(root, write=False)
+            self.assertEqual(repaired_errs, [], f"expected clean after --write: {repaired_errs}")
+
+            # Also verify version mismatch across manifests is caught
+            ctx_p = root / "server" / "context.py"
+            ctx_p.write_text(
+                ctx_p.read_text(encoding="utf-8").replace('VERSION = "0.31.1"', 'VERSION = "0.0.0"'),
+                encoding="utf-8",
+            )
+            ver_errs, _, _ = sm.check_metadata(root, write=False)
+            self.assertTrue(any("VERSION_MISMATCH" in e for e in ver_errs), ver_errs)
 
 
 if __name__ == "__main__":

@@ -1,14 +1,14 @@
 {
- "generated_by": "_sandbox/make_coverage.py",
- "source": "_sandbox/gisdk_matrix.json",
+ "generated_by": "scripts/sync_metadata.py",
+ "source": "TransCAD 6.0 build 6030 live COM + rscc.exe verification (docs/MACRO-ROUTE.md & docs/LIVE-BRIDGE-ISSUES.md)",
  "counts": {
-  "ready": 50,
+  "ready": 52,
   "untested": 2,
-  "blocked": 20,
+  "blocked": 19,
   "undefined": 10,
   "macro": 10
  },
- "total": 92,
+ "total": 93,
  "functions": [
   {
    "name": "AddAnnotation",
@@ -130,6 +130,14 @@
    "arity": "5",
    "status": "ready",
    "via": "tc_matrix_cell (5 positional nulls)"
+  },
+  {
+   "name": "CreateMatrixFromView",
+   "exists": true,
+   "arity": "6",
+   "status": "ready",
+   "via": "tc_matrix_create / tc_project(action='export_mtx') via macro tc_matrix_from_csv (OpenTable('CSV') -> CreateMatrixFromView)",
+   "evidence": "measured 2026-12-17 on TransCAD 6.0 build 6030: creates multi-core .mtx with arbitrary non-contiguous zone IDs (e.g. [10,20,105,999] x [Car,Truck] in 18 ms, diff=0.0; 12x12 matrix 144/144 readback_ok=true) without template ID ceiling."
   },
   {
    "name": "CreateNetwork",
@@ -414,9 +422,10 @@
   {
    "name": "OpenTable",
    "exists": true,
-   "arity": null,
-   "status": "blocked",
-   "via": "Nine string shapes (layer, 'layer|', 'View|layer', 'file|View|layer', table types View/Table/Layer/Views) all answer 'Invalid table specification array.'; argument 1 must be a String yet must encode an internal descriptor array, so no literal reaches it. Blocked at the table-spec grammar."
+   "arity": "3",
+   "status": "ready",
+   "via": "tc_export_table(kind='ffb') via COM OpenTable(view, 'FFB', [src, null]) and tc_matrix_from_csv via OpenTable(view, 'CSV', [csv, null])",
+   "evidence": "measured 2026-12-16/17 on TransCAD 6.0 build 6030: OpenTable('DSH_FFB_Export', 'FFB', [src, null]) + ExportView('CSV') exports full .bin/.dbd attribute tables with 0 corruption, and OpenTable('CSV') feeds CreateMatrixFromView; earlier 9 layer/view string shapes remain blocked for writable layer tables."
   },
   {
    "name": "PathCoords",
