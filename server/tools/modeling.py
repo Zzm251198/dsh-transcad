@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -17,6 +18,7 @@ from server.context import (
     MAKE_TAZ,
     REPO_ROOT,
     WORKDIR,
+    _is_within,
     resolve_path,
 )
 from server.driver.com import DRIVER, GisdkError, geofile_layout
@@ -35,6 +37,21 @@ from server.tools.map_layers import (
     tool_save_map,
 )
 from server.tools.matrix import tool_export_table
+
+
+def _resolve_profile_or_scorer(raw: Any, *, allow_bare_name: bool = False) -> str:
+    """Resolve a scene profile or learned scorer path without bypassing the workspace sandbox."""
+    val = str(raw).strip()
+    if allow_bare_name and re.fullmatch(r"[A-Za-z0-9_-]+", val):
+        return val
+    profiles_dir = os.path.join(REPO_ROOT, "profiles")
+    if not os.path.isabs(val):
+        cand = os.path.normpath(os.path.join(REPO_ROOT, val))
+        if _is_within(cand, profiles_dir) and os.path.exists(cand):
+            resolved, _ = resolve_path(cand, kind="in")
+            return resolved
+    resolved, _ = resolve_path(val, kind="in")
+    return resolved
 
 
 def _maybe_frame(map_name: str | None, layer_names: list[str], args: dict[str, Any]) -> dict[str, Any] | None:
@@ -425,13 +442,9 @@ def tool_make_taz(args: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "kind": "missing_file", "message": f"barriers GeoJSON not found: {bar_p}"}
         kw["barriers"] = bar_p
     if args.get("profile"):
-        kw["profile"] = str(args["profile"])
+        kw["profile"] = _resolve_profile_or_scorer(args["profile"], allow_bare_name=True)
     if args.get("scorer"):
-        sc_raw = str(args["scorer"])
-        sc_p = sc_raw if os.path.exists(sc_raw) else os.path.join(REPO_ROOT, sc_raw)
-        if not os.path.exists(sc_p):
-            sc_p, _ = resolve_path(sc_raw, kind="in")
-        kw["scorer"] = sc_p
+        kw["scorer"] = _resolve_profile_or_scorer(args["scorer"], allow_bare_name=False)
     if args.get("poi_weights"):
         poi_p, _ = resolve_path(str(args["poi_weights"]), kind="in")
         if not os.path.exists(poi_p):
@@ -558,7 +571,7 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
     if args.get("first_thru_node") is not None:
         kw["first_thru_node"] = int(args["first_thru_node"])
     if args.get("profile"):
-        kw["profile"] = str(args["profile"])
+        kw["profile"] = _resolve_profile_or_scorer(args["profile"], allow_bare_name=True)
     if args.get("backend"):
         kw["backend"] = str(args["backend"])
     if args.get("matrix_name"):
@@ -1050,13 +1063,12 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
 
         if not row_ids or req_core.lower() == "all":
             # Native GISDK macro tc_matrix_meta reads row/col labels & core names via CreateMatrixCurrency
-            from server.tools.plan import ensure_macro_db, tool_macro_build
+            from server.tools.plan import ensure_macro_db, rebuild_macro_db
             try:
                 meta = DRIVER.macro("tc_matrix_meta", ensure_macro_db(), os.path.abspath(mtx_p))
             except GisdkError as exc:
                 if "couldn't find macro" in exc.message.lower():
-                    tool_macro_build({})
-                    meta = DRIVER.macro("tc_matrix_meta", ensure_macro_db(), os.path.abspath(mtx_p))
+                    meta = DRIVER.macro("tc_matrix_meta", rebuild_macro_db(), os.path.abspath(mtx_p))
                 else:
                     meta = None
             if isinstance(meta, (list, tuple)) and len(meta) >= 3 and meta[0] == 1:
@@ -1215,9 +1227,10 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         if not os.path.exists(src_p):
             return {"ok": False, "kind": "missing_file", "message": f"network not found: {src_p}"}
         bundle = load_network(src_p, one_way=bool(args.get("one_way", False)))
+        prof_arg = _resolve_profile_or_scorer(args["profile"], allow_bare_name=True) if args.get("profile") else None
         cleaned, rep = build_clean_network(
             bundle,
-            profile=args.get("profile"),
+            profile=prof_arg,
             split_intersections=True,
             protect_grade_separated=bool(args.get("protect_grade_separated", True)),
             min_stub_m=float(args.get("min_stub_m", 15.0)),
@@ -1249,13 +1262,15 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         if args.get("omx") or args.get("out"):
             omx_out, _ = resolve_path(str(args.get("omx") or args.get("out")), kind="out")
 
+        prof_arg = _resolve_profile_or_scorer(args["profile"], allow_bare_name=True) if args.get("profile") else None
+
         def _exec_four_step() -> dict[str, Any]:
             return run_four_step(
                 net_p,
                 taz_source=taz_p,
                 project_path=proj_p,
                 omx_out=omx_out,
-                profile=args.get("profile"),
+                profile=prof_arg,
                 consolidate_radius_m=float(args.get("consolidate_radius_m", 0.0)),
                 gamma=float(args.get("gamma", 0.12)),
                 method=str(args.get("method") or "bfw"),
@@ -1315,7 +1330,8 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         return {**val, "db_path": proj_p, "path_info": proj_info}
 
     if action in ("assign", "dta", "select_link"):
-        proj_p, proj_info = resolve_path(str(args["project"]), kind="in")
+        proj_kind = "rw" if action == "assign" else "in"
+        proj_p, proj_info = resolve_path(str(args["project"]), kind=proj_kind)
         if not os.path.exists(proj_p):
             return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
         od_src = args.get("omx") or args.get("od")

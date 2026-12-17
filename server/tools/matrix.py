@@ -16,7 +16,7 @@ from server.driver.com import DRIVER, GisdkError
 from server.driver.helpers import _jsonable, _require, fail
 from server.driver.ui import DIALOG_LOCK, DIALOG_LOG, start_watchdog
 from server.registry import A, DEFAULT_REGISTRY, N, O, S
-from server.tools.plan import UI_DB, ensure_macro_db, tool_macro_build
+from server.tools.plan import ensure_macro_db, rebuild_macro_db
 
 
 def _matrix_templates() -> list[str]:
@@ -75,8 +75,8 @@ def _run_matrix_macro(name: str, *call_args: Any) -> Any:
     except GisdkError as exc:
         if "couldn't find macro" not in exc.message.lower():
             raise
-        tool_macro_build({})
-        return DRIVER.macro(name, ensure_macro_db(), *call_args)
+        db = rebuild_macro_db()
+        return DRIVER.macro(name, db, *call_args)
 
 
 def _create_matrix_from_csv_dynamic(
@@ -351,7 +351,7 @@ def tool_matrix_set(args: dict[str, Any]) -> dict[str, Any]:
     returns the new value, so the write reaches the matrix itself. There is no SaveMatrix
     in this build, which does not matter while the engine keeps the file authoritative.
     """
-    path, info = resolve_path(_require(args.get("path"), "path"))
+    path, info = resolve_path(_require(args.get("path"), "path"), kind="rw")
     if not os.path.exists(path):
         raise GisdkError("tc_matrix_set", "matrix file not found: %s" % path, kind_override="missing_file")
     row = args.get("row")
@@ -545,14 +545,18 @@ def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
             "integrity": integrity,
         }
 
+    used_db = ""
+
     def _run_macro(name: str, *call_args: Any) -> Any:
+        nonlocal used_db
+        used_db = ensure_macro_db()
         try:
-            return DRIVER.macro(name, ensure_macro_db(), *call_args)
+            return DRIVER.macro(name, used_db, *call_args)
         except GisdkError as exc:
             if "couldn't find macro" not in exc.message.lower():
                 raise
-            tool_macro_build({})
-            return DRIVER.macro(name, ensure_macro_db(), *call_args)
+            used_db = rebuild_macro_db()
+            return DRIVER.macro(name, used_db, *call_args)
 
     if kind == "layer":
         layer = _require(args.get("layer"), "layer")
@@ -611,6 +615,6 @@ def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
         "columns": columns,
         "rows_written": len(rows),
         "bytes": os.path.getsize(path),
-        "ui_database": UI_DB,
+        "ui_database": used_db or ensure_macro_db(),
     }
 

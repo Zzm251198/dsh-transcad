@@ -486,7 +486,7 @@ def tool_export_image(args: dict[str, Any]) -> dict[str, Any]:
         },
 )
 def tool_image_text(args: dict[str, Any]) -> dict[str, Any]:
-    path, path_info = resolve_path(_require(args.get("path"), "path"), kind="file")
+    path, path_info = resolve_path(_require(args.get("path"), "path"), kind="rw")
     text = _require(args.get("text"), "text")
     if Image is None or ImageDraw is None:
         raise GisdkError("ImageDraw", "Pillow is required to draw on an exported image",

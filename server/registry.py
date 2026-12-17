@@ -3,10 +3,12 @@
 Guards in-process tool handlers against desktop-MCP production hazards:
 1. Stdout protocol pollution: wraps every call in `contextlib.redirect_stdout(sys.stderr)`.
 2. `SystemExit` crash: converts legacy CLI `SystemExit` into structured error payloads.
-3. Safety tiers (`readonly` | `compute` | `desktop_write` | `raw_exec`): when `TRANSCAD_SAFE_MODE=1`,
-   hard-blocks `raw_exec` escape hatches (`tc_call`, `tc_macro`, `tc_run_macro`, `tc_macro_build`).
-4. Workspace sandbox enforcement: converts `PermissionError` from `TRANSCAD_STRICT_WORKDIR=1`
-   into structured `sandbox_violation` error payloads.
+3. Safety tiers (`readonly` | `compute` | `desktop_write` | `raw_exec`): **secure-by-default** —
+   `raw_exec` escape hatches (`tc_call`, `tc_macro`, `tc_run_macro`, `tc_macro_build`) are blocked
+   by default until explicitly enabled via `TRANSCAD_ALLOW_RAW_EXEC=1` (or `TRANSCAD_SAFE_MODE=0`).
+4. Workspace sandbox enforcement: **strict-by-default** — `resolve_path()` rejects escapes outside
+   `TRANSCAD_WORKDIR` / `TRANSCAD_ALLOWED_DIRS` / `TRANSCAD_ALLOWED_READ_DIRS` and converts
+   `PermissionError` into structured `sandbox_violation` error payloads.
 5. `JobManager` (`DEFAULT_JOBS`): background async execution with progress tracking & job tokens
    so long-running UE/DTA or desktop operations never time out MCP clients.
 """
@@ -69,8 +71,20 @@ def discovery_mode() -> str:
 
 
 def safe_mode_enabled() -> bool:
-    """When TRANSCAD_SAFE_MODE=1/true, disable raw_exec escape-hatch tools."""
-    return (os.environ.get("TRANSCAD_SAFE_MODE") or "").strip().lower() in ("1", "true", "yes", "strict")
+    """Secure-by-default: disable raw_exec escape-hatch tools unless explicitly opted out.
+
+    Precedence:
+      1. Explicit `TRANSCAD_SAFE_MODE` (`0/false/no/off` disables; `1/true/yes/strict` enables).
+      2. Explicit `TRANSCAD_ALLOW_RAW_EXEC` (`1/true/yes` disables safe mode).
+      3. Default: True (safe mode ON).
+    """
+    explicit = (os.environ.get("TRANSCAD_SAFE_MODE") or "").strip().lower()
+    if explicit:
+        return explicit not in ("0", "false", "no", "off")
+    allow_raw = (os.environ.get("TRANSCAD_ALLOW_RAW_EXEC") or "").strip().lower()
+    if allow_raw in ("1", "true", "yes"):
+        return False
+    return True
 
 
 RAW_EXEC_TOOLS = frozenset({"tc_call", "tc_macro", "tc_run_macro", "tc_macro_build"})
@@ -171,7 +185,10 @@ def invoke_handler_safely(
             "kind": "blocked_by_safe_mode",
             "tool": tool_name,
             "tier": eff_tier,
-            "message": f"tool {tool_name!r} (tier='raw_exec') is disabled while TRANSCAD_SAFE_MODE=1",
+            "message": (
+                f"tool {tool_name!r} (tier='raw_exec') is disabled under default safe mode; "
+                "set TRANSCAD_ALLOW_RAW_EXEC=1 (or TRANSCAD_SAFE_MODE=0) to opt in"
+            ),
         }
     try:
         with redirect_thread_stdout_to_stderr():

@@ -22,12 +22,12 @@ function runPyInline(code) {
   return JSON.parse(res.stdout.trim());
 }
 
-function mcpCall(requests) {
+function mcpCall(requests, extraEnv = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [CLI, "serve"], {
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
-      env: { ...process.env, TRANSCAD_DISCOVERY: "full" },
+      env: { ...process.env, TRANSCAD_DISCOVERY: "full", ...extraEnv },
     });
     let buf = "";
     let stderr = "";
@@ -338,7 +338,7 @@ test("End-to-end MCP tc_project (in-process) & tc_analysis with .omx + BFW + SQL
           },
         },
       },
-    ]);
+    ], { TRANSCAD_WORKDIR: tmp, TRANSCAD_ALLOWED_READ_DIRS: sfDir });
 
     const infoRes = JSON.parse(responses[1].result.content[0].text);
     assert.equal(infoRes.ok, true);

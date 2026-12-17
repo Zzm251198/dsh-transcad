@@ -51,29 +51,32 @@ class TestAdversarialRegression(unittest.TestCase):
 
     def test_p0_plan_run_resolves_both_prefixed_and_bare_tool_names(self):
         with tempfile.TemporaryDirectory(prefix="dsh-adv-plan-") as td:
-            r1 = tool_plan_run({
-                "steps": [{"id": "s1", "tool": "tc_project", "args": {"action": "info"}}],
-                "journal_dir": td,
-            })
-            r2 = tool_plan_run({
-                "steps": [{"id": "s1", "tool": "project", "args": {"action": "info"}}],
-                "journal_dir": td,
-            })
-            self.assertTrue(r1["ok"], r1)
-            self.assertTrue(r2["ok"], r2)
-            self.assertTrue(r1["steps"][0]["result"]["ok"])
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td}):
+                r1 = tool_plan_run({
+                    "steps": [{"id": "s1", "tool": "tc_project", "args": {"action": "info"}}],
+                    "journal_dir": td,
+                })
+                r2 = tool_plan_run({
+                    "steps": [{"id": "s1", "tool": "project", "args": {"action": "info"}}],
+                    "journal_dir": td,
+                })
+                self.assertTrue(r1["ok"], r1)
+                self.assertTrue(r2["ok"], r2)
+                self.assertTrue(r1["steps"][0]["result"]["ok"])
 
     def test_p0_safe_mode_cannot_be_bypassed_via_call_tool_or_plan_run(self):
-        with mock.patch.dict(os.environ, {"TRANSCAD_SAFE_MODE": "1"}):
-            ok_meta, p_meta = srv.invoke_handler_safely(
-                srv.ALL_CALLABLE_INDEX["tc_call_tool"]["handler"],
-                {"name": "tc_call", "arguments": {"function": "GetProgram"}},
-                tool_name="tc_call_tool",
-            )
-            self.assertFalse(ok_meta)
-            self.assertEqual(p_meta["kind"], "blocked_by_safe_mode")
+        # Default env (no TRANSCAD_SAFE_MODE set) MUST block raw_exec across all entry points
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("TRANSCAD_")}
+        with tempfile.TemporaryDirectory(prefix="dsh-adv-safe-") as td:
+            with mock.patch.dict(os.environ, {**clean_env, "TRANSCAD_WORKDIR": td}, clear=True):
+                ok_meta, p_meta = srv.invoke_handler_safely(
+                    srv.ALL_CALLABLE_INDEX["tc_call_tool"]["handler"],
+                    {"name": "tc_call", "arguments": {"function": "GetProgram"}},
+                    tool_name="tc_call_tool",
+                )
+                self.assertFalse(ok_meta)
+                self.assertEqual(p_meta["kind"], "blocked_by_safe_mode")
 
-            with tempfile.TemporaryDirectory(prefix="dsh-adv-safe-") as td:
                 p_plan = tool_plan_run({
                     "steps": [{"id": "s1", "tool": "tc_call", "args": {"function": "GetProgram"}}],
                     "journal_dir": td,
@@ -81,9 +84,23 @@ class TestAdversarialRegression(unittest.TestCase):
                 self.assertFalse(p_plan["ok"])
                 self.assertEqual(p_plan["steps"][0]["result"]["kind"], "blocked_by_safe_mode")
 
-    def test_p0_strict_workdir_blocks_plan_run_journal_dir_escape(self):
-        with mock.patch.dict(os.environ, {"TRANSCAD_STRICT_WORKDIR": "1"}):
-            with tempfile.TemporaryDirectory(prefix="dsh-adv-esc-") as outside:
+    def test_p0_strict_workdir_blocks_plan_run_and_scorer_profile_escapes_by_default(self):
+        clean_env = {k: v for k, v in os.environ.items() if not k.startswith("TRANSCAD_")}
+        with tempfile.TemporaryDirectory(prefix="dsh-adv-wk-") as wk, tempfile.TemporaryDirectory(prefix="dsh-adv-esc-") as outside:
+            dummy_net = os.path.join(wk, "dummy.geojson")
+            with open(dummy_net, "w", encoding="utf-8") as fh:
+                json.dump({
+                    "type": "FeatureCollection",
+                    "features": [{
+                        "type": "Feature",
+                        "properties": {"ID": "R1", "FROMNODE": 1, "TONODE": 2, "CLASS": "Arterial"},
+                        "geometry": {"type": "LineString", "coordinates": [[114.2, 22.7], [114.21, 22.7]]},
+                    }],
+                }, fh)
+            secret = os.path.join(outside, "secret.json")
+            with open(secret, "w", encoding="utf-8") as fh:
+                json.dump({"secret": 1}, fh)
+            with mock.patch.dict(os.environ, {**clean_env, "TRANSCAD_WORKDIR": wk}, clear=True):
                 ok_sb, payload = srv.invoke_handler_safely(
                     tool_plan_run,
                     {"steps": [{"id": "s1", "tool": "project", "args": {"action": "info"}}], "journal_dir": outside},
@@ -91,7 +108,24 @@ class TestAdversarialRegression(unittest.TestCase):
                 )
                 self.assertFalse(ok_sb)
                 self.assertEqual(payload["kind"], "sandbox_violation")
-                self.assertEqual(os.listdir(outside), [])
+                self.assertEqual(os.listdir(outside), ["secret.json"])
+
+                # Regression for AR-03: scorer/profile absolute path outside WORKDIR cannot bypass sandbox
+                ok_sc, p_sc = srv.invoke_handler_safely(
+                    modeling.tool_make_taz,
+                    {"from_roads": dummy_net, "scorer": secret, "out": os.path.join(wk, "t.shp")},
+                    tool_name="tc_make_taz",
+                )
+                self.assertFalse(ok_sc)
+                self.assertEqual(p_sc["kind"], "sandbox_violation")
+
+                ok_pr, p_pr = srv.invoke_handler_safely(
+                    modeling.tool_analysis,
+                    {"network": dummy_net, "profile": secret, "out": os.path.join(wk, "a.json")},
+                    tool_name="tc_analysis",
+                )
+                self.assertFalse(ok_pr)
+                self.assertEqual(p_pr["kind"], "sandbox_violation")
 
     def test_p0_async_job_never_hijacks_main_thread_stdout(self):
         jm = JobManager(max_workers=2, max_jobs=15)
@@ -361,47 +395,48 @@ class TestAdversarialRegression(unittest.TestCase):
 
     def test_p2_shapefile_import_dbd_and_export_flows_roundtrip(self):
         with tempfile.TemporaryDirectory(prefix="dsh-adv-bridge-") as td:
-            shp_p = os.path.join(td, "roads.shp")
-            write_layer(
-                shp_p,
-                3,
-                [
-                    {"parts": [[(114.20, 22.70), (114.21, 22.70)]], "box": (114.20, 22.70, 114.21, 22.70)},
-                    {"parts": [[(114.21, 22.70), (114.22, 22.70)]], "box": (114.21, 22.70, 114.22, 22.70)},
-                ],
-                [("ID", "C", 10, 0), ("KLASS", "C", 16, 0), ("SPEED", "N", 8, 1), ("CAPACITY", "N", 10, 1)],
-                [
-                    {"ID": "R1", "KLASS": "Arterial", "SPEED": 50.0, "CAPACITY": 2400.0},
-                    {"ID": "R2", "KLASS": "Collector", "SPEED": 35.0, "CAPACITY": 1400.0},
-                ],
-            )
-            db_p = os.path.join(td, "net.sqlite")
-            imp = modeling.tool_project({"action": "import_dbd", "project": db_p, "dbd": shp_p})
-            self.assertTrue(imp["ok"], imp)
-            self.assertEqual(imp["links"], 2)
-            self.assertEqual(imp["nodes"], 3)
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td}):
+                shp_p = os.path.join(td, "roads.shp")
+                write_layer(
+                    shp_p,
+                    3,
+                    [
+                        {"parts": [[(114.20, 22.70), (114.21, 22.70)]], "box": (114.20, 22.70, 114.21, 22.70)},
+                        {"parts": [[(114.21, 22.70), (114.22, 22.70)]], "box": (114.21, 22.70, 114.22, 22.70)},
+                    ],
+                    [("ID", "C", 10, 0), ("KLASS", "C", 16, 0), ("SPEED", "N", 8, 1), ("CAPACITY", "N", 10, 1)],
+                    [
+                        {"ID": "R1", "KLASS": "Arterial", "SPEED": 50.0, "CAPACITY": 2400.0},
+                        {"ID": "R2", "KLASS": "Collector", "SPEED": 35.0, "CAPACITY": 1400.0},
+                    ],
+                )
+                db_p = os.path.join(td, "net.sqlite")
+                imp = modeling.tool_project({"action": "import_dbd", "project": db_p, "dbd": shp_p})
+                self.assertTrue(imp["ok"], imp)
+                self.assertEqual(imp["links"], 2)
+                self.assertEqual(imp["nodes"], 3)
 
-            od_p = os.path.join(td, "od.json")
-            with open(od_p, "w", encoding="utf-8") as fh:
-                json.dump([{"from": 1, "to": 3, "trips": 600.0}], fh)
-            ass = modeling.tool_project({
-                "action": "assign",
-                "project": db_p,
-                "od": od_p,
-                "method": "bfw",
-                "directional_bpr": True,
-            })
-            self.assertTrue(ass["ok"], ass)
+                od_p = os.path.join(td, "od.json")
+                with open(od_p, "w", encoding="utf-8") as fh:
+                    json.dump([{"from": 1, "to": 3, "trips": 600.0}], fh)
+                ass = modeling.tool_project({
+                    "action": "assign",
+                    "project": db_p,
+                    "od": od_p,
+                    "method": "bfw",
+                    "directional_bpr": True,
+                })
+                self.assertTrue(ass["ok"], ass)
 
-            exp = modeling.tool_project({
-                "action": "export_flows",
-                "project": db_p,
-                "out": os.path.join(td, "flows.csv"),
-            })
-            self.assertTrue(exp["ok"], exp)
-            self.assertEqual(exp["links_exported"], 2)
-            self.assertTrue(os.path.isfile(exp["csv"]))
-            self.assertTrue(os.path.isfile(exp["geojson"]))
+                exp = modeling.tool_project({
+                    "action": "export_flows",
+                    "project": db_p,
+                    "out": os.path.join(td, "flows.csv"),
+                })
+                self.assertTrue(exp["ok"], exp)
+                self.assertEqual(exp["links_exported"], 2)
+                self.assertTrue(os.path.isfile(exp["csv"]))
+                self.assertTrue(os.path.isfile(exp["geojson"]))
 
     def test_p2_transcad6_malformed_shp_header_5_with_polyline_records_and_ffb_csv_merge(self):
         """Regression for live TransCAD 6.0 ExportShapefile quirk: header shape_type=5, records=3, no .dbf."""

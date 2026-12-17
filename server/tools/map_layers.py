@@ -24,7 +24,7 @@ from server.driver.helpers import (
 )
 from server.driver.ui import sweep_dialogs
 from server.registry import A, DEFAULT_REGISTRY, N, O, S
-from server.tools.plan import UI_DB, ensure_macro_db, tool_macro_build
+from server.tools.plan import ensure_macro_db, rebuild_macro_db
 from server.tools.session import tool_set_search_path, tool_set_units
 
 
@@ -712,7 +712,7 @@ def tool_route_between(args: dict[str, Any]) -> dict[str, Any]:
         }
     map_name = args.get("map")
     netfile = args.get("netfile")
-    netfile, path_info = resolve_path(netfile) if netfile else (os.path.join(WORKDIR, "route_between.net"), None)
+    netfile, path_info = resolve_path(str(netfile or "route_between.net"), kind="out")
     if not map_name:
         live = _live_maps()
         map_name = live[0] if live else None
@@ -1031,8 +1031,7 @@ def tool_layer_records(args):
             raise
         # The library on disk knows this macro but the loaded UI database predates it:
         # rebuild once and retry, instead of telling the caller to run tc_macro_build.
-        tool_macro_build({})
-        db = UI_DB
+        db = rebuild_macro_db()
         if from_point:
             result = DRIVER.macro(macro, db, layer, x, y, limit)
         else:
@@ -1083,7 +1082,7 @@ def tool_export_shapefile(args: dict[str, Any]) -> dict[str, Any]:
     if not args.get("path"):
         raise GisdkError("ExportShapefile", "required argument 'path' is missing",
                          kind_override="missing_required_argument")
-    path, info = resolve_path(args["path"], kind="file")
+    path, info = resolve_path(args["path"], kind="out")
     if not path.lower().endswith(".shp"):
         raise GisdkError("ExportShapefile", "path must end in .shp; got %r" % path,
                          kind_override="unsupported_file_type",
@@ -1101,8 +1100,7 @@ def tool_export_shapefile(args: dict[str, Any]) -> dict[str, Any]:
     except GisdkError as mac_err:
         if "couldn't find macro" not in mac_err.message.lower():
             raise
-        tool_macro_build({})
-        db = UI_DB
+        db = rebuild_macro_db()
         result = DRIVER.macro("tc_export_shp", db, layer, path)
     code = result[0] if isinstance(result, (list, tuple)) and result else None
     if code != 1:

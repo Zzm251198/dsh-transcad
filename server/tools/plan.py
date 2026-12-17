@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import glob
 import hashlib
 import json
 import os
@@ -13,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from server.context import OUTPUT_KINDS, REPO_ROOT, WORKDIR, resolve_path
+from server.context import OUTPUT_KINDS, REPO_ROOT, WORKDIR, get_workdir, resolve_path
 from server.driver.com import DRIVER, GisdkError, _arg_summary
 from server.driver.helpers import _jsonable, _require, fail
 from server.driver.media import verify_step
@@ -49,10 +48,37 @@ PKG_ROOT = REPO_ROOT
 MACRO_LIB = os.path.join(PKG_ROOT, "gisdk", "tc_lib.rsc")
 
 
-UI_DIR = os.path.join(WORKDIR, "_trcad_ui")
+def _ui_cache_dir() -> str:
+    """Return a stable, persistent directory for compiled GISDK UI databases.
+
+    Keeping ``tclib*.dbd`` outside ``WORKDIR`` prevents temporary-workspace cleanup
+    (``shutil.rmtree(workdir)``) from deleting a UI database that the long-lived
+    ``tcw.exe`` COM process still caches in memory, which otherwise corrupts
+    TransCAD 6.0's internal handle table and makes subsequent ``ImportShapefile``
+    calls fail with ``File ... is already in use`` on brand-new paths.
+    """
+    override = os.environ.get("TRANSCAD_UI_CACHE_DIR", "").strip()
+    if override:
+        return os.path.abspath(override)
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
+        return os.path.join(os.path.abspath(base), "dsh-transcad", "ui_cache")
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    return os.path.join(os.path.abspath(base), "dsh-transcad", "ui_cache")
 
 
-UI_DB = os.path.join(UI_DIR, "tc_lib.dbd")
+def _macro_lib_fingerprint() -> str:
+    try:
+        with open(MACRO_LIB, "rb") as fh:
+            return hashlib.sha256(fh.read()).hexdigest()[:8]
+    except OSError:
+        return "00000000"
+
+
+UI_DIR = _ui_cache_dir()
+
+
+UI_DB = os.path.join(UI_DIR, f"tclib{_macro_lib_fingerprint()}.dbd")
 
 
 def rscc_path() -> str:
@@ -65,25 +91,98 @@ def rscc_path() -> str:
     return ""
 
 
-def ensure_macro_db() -> str:
-    """Return a UI database that matches the macro library on disk.
+def _build_macro_db(force_new: bool = False) -> dict[str, Any]:
+    """Compile gisdk/tc_lib.rsc into a content-addressed persistent UI database."""
+    global UI_DIR, UI_DB
+    cache_dir = _ui_cache_dir()
+    UI_DIR = cache_dir
+    fp = _macro_lib_fingerprint()
+    canonical_name = f"tclib{fp}"
+    canonical_db = os.path.join(cache_dir, canonical_name + ".dbd")
 
-    A database built before the last edit is stale: the macro simply would not be in
-    it, and the engine answers "Couldn't find macro" instead of anything useful. So the
-    library mtime decides, not just the file's existence.
-    """
-    stale = False
-    if os.path.exists(UI_DB):
-        try:
-            stale = os.path.getmtime(MACRO_LIB) > os.path.getmtime(UI_DB)
-        except OSError:
-            stale = True
-    if os.path.exists(UI_DB) and not stale:
+    # Fast path: reuse an already-compiled UI database matching this exact tc_lib.rsc
+    # content hash. Never overwrite or delete live tclib*.dbd files while tcw.exe is running.
+    if not force_new and os.path.exists(canonical_db) and os.path.getsize(canonical_db) > 0:
+        UI_DB = canonical_db
+        return {
+            "ok": True,
+            "cached": True,
+            "compiler": rscc_path() or None,
+            "library": MACRO_LIB,
+            "ui_database": UI_DB,
+            "exit_code": 0,
+            "warnings": [],
+            "output": "",
+            "note": "reused persistent content-addressed UI database matching tc_lib.rsc SHA-256",
+            "kind": None,
+            "hint": None,
+        }
+
+    compiler = rscc_path()
+    if not compiler:
+        return fail({
+            "kind": "missing_file",
+            "message": "rscc.exe was not found next to the TransCAD executable",
+            "hint": "rscc ships with TransCAD; if the program moved, set the path by hand",
+        })
+    os.makedirs(cache_dir, exist_ok=True)
+    # A UI database that TransCAD has loaded cannot be replaced in place (.taf stays locked)
+    # and MUST NOT be deleted while tcw.exe is alive (deleting it poisons ImportShapefile).
+    # Content-addressed naming isolates edits cleanly; force_new appends a short nonce.
+    name = canonical_name if not force_new else f"{canonical_name}r{int(time.time() * 1000) % 10000}"
+    UI_DB = os.path.join(cache_dir, name + ".dbd")
+    log_path = os.path.join(cache_dir, name + ".log")
+    with open(log_path, "w", encoding="utf-8", errors="replace") as sink:
+        proc = subprocess.run(
+            [compiler, "-u", name, MACRO_LIB],
+            cwd=cache_dir, stdout=sink, stderr=subprocess.STDOUT, timeout=180,
+        )
+    try:
+        with open(log_path, encoding="utf-8", errors="replace") as fh:
+            output = fh.read().strip()
+    except OSError:
+        output = ""
+    succeeded = "compilation succeeded" in output.lower()
+    wrote_db = os.path.exists(UI_DB) and os.path.getsize(UI_DB) > 0
+    ok = wrote_db and (proc.returncode == 0 or succeeded or not output)
+    warnings = [line.strip() for line in output.splitlines() if "Warning:" in line]
+    silence = "" if output else "rscc printed nothing (no console to write to); success is judged by the database it wrote"
+    return {
+        "ok": ok,
+        "cached": False,
+        "compiler": compiler,
+        "library": MACRO_LIB,
+        "ui_database": UI_DB,
+        "exit_code": proc.returncode,
+        "warnings": warnings[:40],
+        "output": output[-4000:],
+        "note": silence or None,
+        "kind": None if ok else "engine_rejected",
+        "hint": None if ok else "rscc prints the exact line for every warning; fix and rebuild",
+    }
+
+
+def ensure_macro_db() -> str:
+    """Return a persistent UI database matching the current gisdk/tc_lib.rsc content hash."""
+    global UI_DIR, UI_DB
+    cache_dir = _ui_cache_dir()
+    UI_DIR = cache_dir
+    target = os.path.join(cache_dir, f"tclib{_macro_lib_fingerprint()}.dbd")
+    if os.path.exists(target) and os.path.getsize(target) > 0:
+        UI_DB = target
         return UI_DB
-    built = tool_macro_build({})
+    built = _build_macro_db(force_new=False)
     if not built.get("ok"):
-        raise GisdkError("tc_macro", "macro library not built: " + str(built.get("output"))[-300:])
-    return UI_DB
+        raise GisdkError("tc_macro", "macro library not built: " + str(built.get("output") or built.get("message"))[-300:])
+    return str(built.get("ui_database") or UI_DB)
+
+
+def rebuild_macro_db() -> str:
+    """Force-compile a fresh UI database path without deleting existing cached files."""
+    built = _build_macro_db(force_new=True)
+    if not built.get("ok"):
+        raise GisdkError("tc_macro", "macro library rebuild failed: " + str(built.get("output") or built.get("message"))[-300:])
+    return str(built.get("ui_database") or UI_DB)
 
 
 def _subst(value: Any, state: dict[str, Any]) -> Any:
@@ -175,62 +274,8 @@ def _save_plan_checkpoint(ckpt_path: str, data: dict[str, Any]) -> None:
         },
 )
 def tool_macro_build(args: dict[str, Any]) -> dict[str, Any]:
-    """Compile gisdk/tc_lib.rsc into a private UI database the macros can run from."""
-    compiler = rscc_path()
-    if not compiler:
-        return fail({
-            "kind": "missing_file",
-            "message": "rscc.exe was not found next to the TransCAD executable",
-            "hint": "rscc ships with TransCAD; if the program moved, set the path by hand",
-        })
-    os.makedirs(UI_DIR, exist_ok=True)
-    # A UI database that TransCAD has loaded cannot be replaced: its .taf stays locked, so
-    # rscc answers from a message box and prints nothing at all. Compiling into a fresh
-    # name every time sidesteps the lock entirely, and each new path is a fresh library to
-    # TransCAD, so the macros on disk are the macros that run.
-    global UI_DB
-    name = f"tclib{int(time.time()) % 1000000}"
-    UI_DB = os.path.join(UI_DIR, name + ".dbd")
-    for stale in sorted(glob.glob(os.path.join(UI_DIR, "tclib*.dbd")))[:-4]:
-        try:
-            os.remove(stale)
-        except OSError:
-            pass
-    log_path = os.path.join(UI_DIR, name + ".log")
-    with open(log_path, "w", encoding="utf-8", errors="replace") as sink:
-        proc = subprocess.run(
-            [compiler, "-u", name, MACRO_LIB],
-            cwd=UI_DIR, stdout=sink, stderr=subprocess.STDOUT, timeout=180,
-        )
-    try:
-        with open(log_path, encoding="utf-8", errors="replace") as fh:
-            output = fh.read().strip()
-    except OSError:
-        output = ""
-    # rscc exits 1 when it only prints warnings ("File generated warnings, but
-    # compilation succeeded.") - a name scan relies on exactly those warnings, so a
-    # non-zero exit is not a failure when the database was written and the compiler
-    # says it succeeded.
-    succeeded = "compilation succeeded" in output.lower()
-    # rscc is unreliable at reporting through a pipe: launched from a process without a
-    # console it can exit 1 having printed nothing at all, even though the database was
-    # written. A database that appeared and is not empty is the durable evidence.
-    wrote_db = os.path.exists(UI_DB) and os.path.getsize(UI_DB) > 0
-    ok = wrote_db and (proc.returncode == 0 or succeeded or not output)
-    warnings = [line.strip() for line in output.splitlines() if "Warning:" in line]
-    silence = "" if output else "rscc printed nothing (no console to write to); success is judged by the database it wrote"
-    return {
-        "ok": ok,
-        "compiler": compiler,
-        "library": MACRO_LIB,
-        "ui_database": UI_DB,
-        "exit_code": proc.returncode,
-        "warnings": warnings[:40],
-        "output": output[-4000:],
-        "note": silence or None,
-        "kind": None if ok else "engine_rejected",
-        "hint": None if ok else "rscc prints the exact line for every warning; fix and rebuild",
-    }
+    """Compile gisdk/tc_lib.rsc into a persistent content-addressed UI database."""
+    return _build_macro_db(force_new=False)
 
 
 @DEFAULT_REGISTRY.tool(
@@ -316,7 +361,7 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
     raw_jdir = (
         args.get("journal_dir")
         or os.environ.get("TRANSCAD_JOURNAL_DIR")
-        or os.path.join(WORKDIR, ".transcad-runs")
+        or os.path.join(get_workdir(), ".transcad-runs")
     )
     journal_dir, _ = resolve_path(str(raw_jdir), kind="out")
     os.makedirs(journal_dir, exist_ok=True)
