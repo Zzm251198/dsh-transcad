@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import struct
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Sequence
 
@@ -463,13 +464,220 @@ def _load_sqlite_project(db_path: str) -> NetworkBundle:
         )
 
 
+def _read_dbf_records(dbf_path: str) -> list[dict[str, Any]]:
+    """Zero-dependency dBASE III/IV reader with .cpg encoding detection (GBK/UTF-8)."""
+    if not os.path.isfile(dbf_path):
+        return []
+    stem = os.path.splitext(dbf_path)[0]
+    encoding = "utf-8"
+    cpg_path = stem + ".cpg"
+    if os.path.isfile(cpg_path):
+        try:
+            with open(cpg_path, "r", encoding="ascii", errors="ignore") as cf:
+                raw_cpg = cf.read().strip().lower()
+            if "936" in raw_cpg or "gb" in raw_cpg:
+                encoding = "gbk"
+            elif "utf" in raw_cpg or "65001" in raw_cpg:
+                encoding = "utf-8"
+        except OSError:
+            pass
+    with open(dbf_path, "rb") as fh:
+        blob = fh.read()
+    if len(blob) < 32:
+        return []
+    num_records, header_len, rec_len = struct.unpack("<IHH", blob[4:12])
+    fields: list[tuple[str, str, int, int]] = []
+    pos = 32
+    while pos + 32 <= header_len and blob[pos] != 0x0D:
+        fname = blob[pos : pos + 11].split(b"\x00", 1)[0].decode("ascii", "replace").strip()
+        ftype = chr(blob[pos + 11])
+        flen = blob[pos + 16]
+        fdec = blob[pos + 17]
+        fields.append((fname, ftype, flen, fdec))
+        pos += 32
+
+    records: list[dict[str, Any]] = []
+    offset = header_len
+    for _ in range(num_records):
+        if offset + rec_len > len(blob):
+            break
+        rec_bytes = blob[offset : offset + rec_len]
+        offset += rec_len
+        if not rec_bytes or rec_bytes[0] == 0x2A:  # deleted record
+            continue
+        cur = 1
+        row: dict[str, Any] = {}
+        for fname, ftype, flen, fdec in fields:
+            raw = rec_bytes[cur : cur + flen]
+            cur += flen
+            try:
+                text = raw.decode(encoding).strip()
+            except UnicodeDecodeError:
+                text = raw.decode("gbk" if encoding == "utf-8" else "utf-8", "replace").strip()
+            if ftype in ("N", "F"):
+                if not text:
+                    row[fname] = None
+                else:
+                    try:
+                        row[fname] = int(text) if fdec == 0 and "." not in text else float(text)
+                    except ValueError:
+                        row[fname] = text
+            else:
+                row[fname] = text
+        records.append(row)
+    return records
+
+
+def _load_shapefile_network(
+    shp_path: str,
+    *,
+    attr_csv: str | None = None,
+    default_speed: float = 40.0,
+    default_capacity: float = 1000.0,
+    one_way: bool = False,
+) -> dict[str, Any]:
+    """Read an ESRI Polyline shapefile (.shp + .dbf or optional TransCAD FFB CSV) into GeoJSON FeatureCollection.
+
+    Handles TransCAD 6.0 ExportShapefile's known header quirk where line layers write header
+    `shape_type=5` (Polygon) while every individual record has `rec_type=3` (PolyLine), and
+    merges attributes from a 1-to-1 FFB `.bin` CSV export when `.dbf` is absent.
+    """
+    with open(shp_path, "rb") as fh:
+        blob = fh.read()
+    if len(blob) < 100 or struct.unpack(">i", blob[:4])[0] != 9994:
+        raise ValueError(f"not a valid ESRI shapefile: {shp_path}")
+    shape_type = struct.unpack("<i", blob[32:36])[0]
+    if shape_type not in (3, 5, 13, 15, 23, 25):
+        raise ValueError(f"expected PolyLine shapefile (type 3/13/23), got shape_type={shape_type}")
+
+    dbf_path = os.path.splitext(shp_path)[0] + ".dbf"
+    attrs = _read_dbf_records(dbf_path)
+    if not attrs and attr_csv and os.path.isfile(attr_csv):
+        with open(attr_csv, "r", encoding="utf-8-sig", newline="") as cfh:
+            attrs = [dict(r) for r in csv.DictReader(cfh)]
+
+    features: list[dict[str, Any]] = []
+    pos = 100
+    idx = 0
+    polyline_seen = 0
+    while pos + 8 <= len(blob):
+        _rec_num, content_words = struct.unpack(">2i", blob[pos : pos + 8])
+        pos += 8
+        content_len = content_words * 2
+        rec = blob[pos : pos + content_len]
+        pos += content_len
+        props = dict(attrs[idx]) if idx < len(attrs) else {}
+        idx += 1
+        if len(rec) < 4:
+            continue
+        rec_type = struct.unpack("<i", rec[:4])[0]
+        if rec_type == 0 or len(rec) < 44:
+            continue
+        if rec_type not in (3, 13, 23):
+            continue
+        polyline_seen += 1
+        num_parts, num_pts = struct.unpack("<2i", rec[36:44])
+        part_starts = list(struct.unpack(f"<{num_parts}i", rec[44 : 44 + 4 * num_parts]))
+        pts_off = 44 + 4 * num_parts
+        coords: list[list[float]] = []
+        for p_i in range(num_pts):
+            x, y = struct.unpack("<2d", rec[pts_off + p_i * 16 : pts_off + (p_i + 1) * 16])
+            coords.append([x, y])
+        parts: list[list[list[float]]] = []
+        for k, st in enumerate(part_starts):
+            en = part_starts[k + 1] if k + 1 < len(part_starts) else num_pts
+            seg = coords[st:en]
+            if len(seg) >= 2:
+                parts.append(seg)
+        if not parts:
+            continue
+        geom = (
+            {"type": "LineString", "coordinates": parts[0]}
+            if len(parts) == 1
+            else {"type": "MultiLineString", "coordinates": parts}
+        )
+        props.setdefault("id", _pick(props, "ID", "id", "LINK_ID", "link_id", "NewID", "DB_ID", default=f"L{idx}"))
+        features.append({"type": "Feature", "properties": props, "geometry": geom})
+    if polyline_seen == 0 and shape_type in (5, 15, 25):
+        raise ValueError(f"expected PolyLine shapefile (type 3/13/23), got Polygon-only shapefile shape_type={shape_type}")
+    return {"type": "FeatureCollection", "features": features}
+
+
+def _planar_length(pts: Sequence[Sequence[float]]) -> float:
+    if len(pts) < 2:
+        return 0.0
+    return sum(
+        math.hypot(float(pts[i][0]) - float(pts[i - 1][0]), float(pts[i][1]) - float(pts[i - 1][1]))
+        for i in range(1, len(pts))
+    )
+
+
+def _resolve_link_length_m(
+    rec: dict[str, Any],
+    pts: Sequence[Sequence[float]],
+    *,
+    coord_mode: str = "auto",
+    length_unit: str = "auto",
+) -> tuple[float, str]:
+    """Resolve physical link length in meters, preventing Haversine 111km/deg blow-up on local planar coords."""
+    cm = str(coord_mode or "auto").strip().lower()
+    lu = str(length_unit or "auto").strip().lower()
+    hav_m = _polyline_length_m(pts)
+    euclid = _planar_length(pts)
+
+    # 1. Explicit unit-qualified attribute columns always win
+    explicit_m = _parse_float(_pick(rec, "length_m", "LENGTH_M"))
+    if explicit_m is not None and explicit_m > 0.0:
+        return max(explicit_m, 1.0), "attr_m"
+    explicit_km = _parse_float(_pick(rec, "len_km", "LEN_KM", "length_km", "LENGTH_KM"))
+    if explicit_km is not None and explicit_km > 0.0:
+        return max(explicit_km * 1000.0, 1.0), "attr_km"
+
+    # 2. Generic LENGTH / length column (standard in TransCAD .dbd/.bin)
+    raw_len = _parse_float(_pick(rec, "LENGTH", "length"))
+    if raw_len is not None and raw_len > 0.0:
+        if lu == "m":
+            return max(raw_len, 1.0), "attr_length_m"
+        if lu == "km":
+            return max(raw_len * 1000.0, 1.0), "attr_length_km"
+        if cm == "planar":
+            if euclid > 1e-9 and 0.2 <= raw_len / euclid <= 5.0 and raw_len < 50.0:
+                return max(raw_len * 1000.0, 1.0), "planar_attr_km"
+            return max(raw_len, 1.0), "planar_attr_m"
+        # Auto-reconcile attribute LENGTH against geometry
+        if hav_m > 1.0 and 0.2 <= raw_len / hav_m <= 5.0:
+            return max(raw_len, 1.0), "attr_length_m"
+        if hav_m > 1.0 and 0.2 <= (raw_len * 1000.0) / hav_m <= 5.0:
+            return max(raw_len * 1000.0, 1.0), "attr_length_km"
+        # Detect small-number local Cartesian coordinates (e.g. 0..3.4 km) wrongly treated as WGS84 degrees
+        if hav_m > max(raw_len, 1.0) * 10.0 and euclid > 1e-9:
+            ratio = raw_len / euclid
+            if 500.0 <= ratio <= 2000.0:
+                return max(raw_len, 1.0), "local_planar_attr_m"
+            if 0.2 <= ratio <= 5.0:
+                if raw_len < 50.0:
+                    return max(raw_len * 1000.0, 1.0), "local_planar_attr_km"
+                return max(raw_len, 1.0), "local_planar_attr_m"
+            if hav_m > raw_len * 50.0 and raw_len >= 1.0:
+                return max(raw_len, 1.0), "local_planar_attr_m"
+
+    # 3. Geometry-only fallback
+    if cm == "planar":
+        scale = 1000.0 if lu == "km" else 1.0
+        return max(euclid * scale, 1.0), f"planar_geom_{'km' if lu == 'km' else 'm'}"
+    return hav_m, "haversine"
+
+
 def load_network(
     source: str | dict[str, Any] | NetworkBundle,
     *,
     taz_source: str | dict[str, Any] | None = None,
+    attr_csv: str | None = None,
     default_speed: float = 40.0,
     default_capacity: float = 1000.0,
     one_way: bool = False,
+    coord_mode: str = "auto",
+    length_unit: str = "auto",
 ) -> NetworkBundle:
     """Single canonical boundary loader for all supported network & TAZ formats."""
     if isinstance(source, NetworkBundle):
@@ -482,9 +690,15 @@ def load_network(
             raise FileNotFoundError(f"network source not found: {source}")
         if source.lower().endswith((".sqlite", ".db", ".sqlite3")):
             return _load_sqlite_project(source)
-        with open(source, "r", encoding="utf-8-sig") as fh:
-            data = json.load(fh)
-        src_hint = os.path.abspath(source)
+        if source.lower().endswith(".shp"):
+            data = _load_shapefile_network(
+                source, attr_csv=attr_csv, default_speed=default_speed, default_capacity=default_capacity, one_way=one_way,
+            )
+            src_hint = os.path.abspath(source)
+        else:
+            with open(source, "r", encoding="utf-8-sig") as fh:
+                data = json.load(fh)
+            src_hint = os.path.abspath(source)
     elif isinstance(source, dict):
         data = source
         src_hint = "<memory>"
@@ -511,7 +725,14 @@ def load_network(
             if gtype == "LineString":
                 pts = geom.get("coordinates") or []
             elif gtype == "MultiLineString":
-                pts = (geom.get("coordinates") or [[]])[0]
+                parts = [p for p in (geom.get("coordinates") or []) if isinstance(p, list) and len(p) >= 2]
+                base_id = str(_pick(props, "id", "ID", "link_id", default=f"L{idx + 1}"))
+                for p_i, part_pts in enumerate(parts, start=1):
+                    p_props = dict(props)
+                    p_props["points"] = part_pts
+                    p_props["id"] = base_id if len(parts) == 1 else f"{base_id}_p{p_i}"
+                    raw_items.append(p_props)
+                continue
             else:
                 continue
             if len(pts) >= 2:
@@ -562,8 +783,8 @@ def load_network(
                     raw_items.append({"id": f"L{idx + 1}", "points": pts})
 
     explicit = bool(raw_items) and all(
-        _parse_int(_pick(r, "from_node", "a_node", "from_node_id")) is not None
-        and _parse_int(_pick(r, "to_node", "b_node", "to_node_id")) is not None
+        _parse_int(_pick(r, "from_node", "a_node", "from_node_id", "FROMNODE")) is not None
+        and _parse_int(_pick(r, "to_node", "b_node", "to_node_id", "TONODE")) is not None
         for r in raw_items
     )
 
@@ -583,11 +804,12 @@ def load_network(
         return coord_to_nid[k]
 
     links: list[LinkRecord] = []
+    length_sources: set[str] = set()
     for idx, rec in enumerate(raw_items):
         pts = [[float(p[0]), float(p[1])] for p in rec["points"]]
         if explicit:
-            u = _parse_int(_pick(rec, "from_node", "a_node", "from_node_id"))
-            v = _parse_int(_pick(rec, "to_node", "b_node", "to_node_id"))
+            u = _parse_int(_pick(rec, "from_node", "a_node", "from_node_id", "FROMNODE"))
+            v = _parse_int(_pick(rec, "to_node", "b_node", "to_node_id", "TONODE"))
             assert u is not None and v is not None
             nodes.setdefault(u, NodeRecord(node_id=u, x=pts[0][0], y=pts[0][1]))
             nodes.setdefault(v, NodeRecord(node_id=v, x=pts[-1][0], y=pts[-1][1]))
@@ -596,17 +818,19 @@ def load_network(
             v = _coord_node(pts[-1])
         if u == v:
             continue
-        raw_klass = str(_pick(rec, "klass", "road_class", "class", "CLASS", "facility_type", default="Road"))
+        raw_klass = str(_pick(rec, "klass", "road_class", "class", "CLASS", "facility_type", "FHWA FC", default="Road"))
         rc = normalize_road_class(raw_klass)
         d_lanes, d_spd, d_cap = road_class_defaults(rc)
-        lanes = max(1, int(_parse_float(_pick(rec, "lanes"), float(d_lanes)) or d_lanes))
-        spd = float(_parse_float(_pick(rec, "speed", "speed_kmh", "free_speed"), default_speed) or default_speed)
-        cap = float(_parse_float(_pick(rec, "capacity", "CAP"), default_capacity) or default_capacity)
-        fft = _parse_float(_pick(rec, "free_flow_time", "fft"))
-        alpha = _parse_float(_pick(rec, "bpr_alpha", "alpha"))
-        beta = _parse_float(_pick(rec, "bpr_beta", "beta"))
+        lanes = max(1, int(_parse_float(_pick(rec, "lanes", "LANES", "AB_LANES"), float(d_lanes)) or d_lanes))
+        spd = float(_parse_float(_pick(rec, "speed", "speed_kmh", "free_speed", "SPEED", "FFTS"), default_speed) or default_speed)
+        cap = float(_parse_float(_pick(rec, "capacity", "CAP", "CAPACITY", "Capac_E", "Cap 2 Hr"), default_capacity) or default_capacity)
+        fft = _parse_float(_pick(rec, "free_flow_time", "fft", "Travel Time"))
+        alpha = _parse_float(_pick(rec, "bpr_alpha", "alpha", "Alpha"))
+        beta = _parse_float(_pick(rec, "bpr_beta", "beta", "Beta"))
         ow = bool(one_way or rec.get("one_way") is True or str(rec.get("one_way", "")).lower() == "true")
-        lid = str(_pick(rec, "id", "ID", "link_id", default=f"L{idx + 1}"))
+        lid = str(_pick(rec, "id", "ID", "link_id", "NewID", "DB_ID", default=f"L{idx + 1}"))
+        len_m, len_src = _resolve_link_length_m(rec, pts, coord_mode=coord_mode, length_unit=length_unit)
+        length_sources.add(len_src)
         links.append(LinkRecord(
             link_id=lid,
             a_node=u,
@@ -617,7 +841,7 @@ def load_network(
             lanes=lanes,
             speed_kmh=max(spd, 1.0),
             capacity=max(cap, 1.0),
-            length_m=_polyline_length_m(pts),
+            length_m=len_m,
             free_flow_time_min=fft if (fft is not None and fft > 0) else None,
             one_way=ow,
             bpr_alpha=alpha,
@@ -683,7 +907,7 @@ def load_network(
         connectors=connectors,
         explicit_topology=explicit,
         source_format=src_format,
-        metadata={"source": src_hint},
+        metadata={"source": src_hint, "length_sources": sorted(length_sources)},
     )
 
 

@@ -54,6 +54,9 @@ class CSRGraph:
         arc_v: np.ndarray,
         arc_to_edge: np.ndarray,
         arc_is_fwd: np.ndarray,
+        *,
+        directional_bpr: bool = False,
+        arc_cap: np.ndarray | None = None,
     ):
         self.node_keys = node_keys
         self.key_to_idx = key_to_idx
@@ -74,6 +77,27 @@ class CSRGraph:
         self.arc_to_edge = np.ascontiguousarray(arc_to_edge, dtype=np.int32)
         self.arc_is_fwd = np.ascontiguousarray(arc_is_fwd, dtype=np.bool_)
         self.n_arcs = len(self.arc_u)
+
+        # Directional BPR support: when directional_bpr=True, each directed arc evaluates BPR
+        # against its own directional capacity so opposing lanes never couple congestion.
+        self.directional_bpr = bool(directional_bpr)
+        if self.directional_bpr:
+            self.n_bpr = self.n_arcs
+            self.arc_to_bpr = np.arange(self.n_arcs, dtype=np.int32)
+            self.bpr_t0 = np.ascontiguousarray(self.edge_t0[self.arc_to_edge], dtype=np.float64)
+            if arc_cap is not None:
+                self.bpr_cap = np.ascontiguousarray(np.maximum(arc_cap, 1.0), dtype=np.float64)
+            else:
+                self.bpr_cap = np.ascontiguousarray(self.edge_cap[self.arc_to_edge], dtype=np.float64)
+            self.bpr_alpha = np.ascontiguousarray(self.edge_alpha[self.arc_to_edge], dtype=np.float64)
+            self.bpr_beta = np.ascontiguousarray(self.edge_beta[self.arc_to_edge], dtype=np.float64)
+        else:
+            self.n_bpr = self.n_edges
+            self.arc_to_bpr = self.arc_to_edge
+            self.bpr_t0 = self.edge_t0
+            self.bpr_cap = self.edge_cap
+            self.bpr_alpha = self.edge_alpha
+            self.bpr_beta = self.edge_beta
 
         # Build split routing graph for exact non-through semantics:
         # For every node i with thru_mask[i] == False:
@@ -155,6 +179,7 @@ class CSRGraph:
         edges: Sequence[dict[str, Any]],
         *,
         thru_flags: dict[Any, bool] | None = None,
+        directional_bpr: bool = False,
     ) -> "CSRGraph":
         keys_list: list[Any] = []
         key_to_idx: dict[Any, int] = {}
@@ -188,27 +213,36 @@ class CSRGraph:
         arc_v_list: list[int] = []
         arc_to_edge_list: list[int] = []
         arc_fwd_list: list[bool] = []
+        arc_cap_list: list[float] = []
 
         for eidx, e in enumerate(edges):
             ui = key_to_idx[e["u"]]
             vi = key_to_idx[e["v"]]
             edge_link_ids.append(str(e.get("link_id", eidx + 1)))
             edge_t0[eidx] = max(float(e["t0_sec"]), 1e-6)
-            edge_cap[eidx] = max(float(e.get("capacity", 1000.0)), 1.0)
+            cap_val = max(float(e.get("capacity", 1000.0)), 1.0)
+            edge_cap[eidx] = cap_val
             edge_alpha[eidx] = float(e.get("alpha", 0.15))
             edge_beta[eidx] = float(e.get("beta", 4.0))
-            edge_is_conn[eidx] = bool(e.get("is_connector", False))
+            is_conn = bool(e.get("is_connector", False))
+            edge_is_conn[eidx] = is_conn
             edge_meta.append(dict(e))
+
+            is_ow = bool(e.get("one_way", False))
+            cap_ab = float(e.get("cap_ab", cap_val if (is_ow or is_conn) else max(cap_val * 0.5, 1.0)))
+            cap_ba = float(e.get("cap_ba", cap_val if is_conn else max(cap_val * 0.5, 1.0)))
 
             arc_u_list.append(ui)
             arc_v_list.append(vi)
             arc_to_edge_list.append(eidx)
             arc_fwd_list.append(True)
-            if not bool(e.get("one_way", False)):
+            arc_cap_list.append(max(cap_ab, 1.0))
+            if not is_ow:
                 arc_u_list.append(vi)
                 arc_v_list.append(ui)
                 arc_to_edge_list.append(eidx)
                 arc_fwd_list.append(False)
+                arc_cap_list.append(max(cap_ba, 1.0))
 
         return cls(
             node_keys=keys_list,
@@ -225,6 +259,8 @@ class CSRGraph:
             arc_v=np.array(arc_v_list, dtype=np.int32),
             arc_to_edge=np.array(arc_to_edge_list, dtype=np.int32),
             arc_is_fwd=np.array(arc_fwd_list, dtype=np.bool_),
+            directional_bpr=directional_bpr,
+            arc_cap=np.array(arc_cap_list, dtype=np.float64),
         )
 
     @classmethod
@@ -293,6 +329,37 @@ class CSRGraph:
 
     def arc_to_edge_sum(self, arc_vec: np.ndarray) -> np.ndarray:
         return np.bincount(self.arc_to_edge, weights=arc_vec, minlength=self.n_edges)
+
+    def arc_to_bpr_sum(self, arc_vec: np.ndarray) -> np.ndarray:
+        if self.directional_bpr:
+            return np.asarray(arc_vec, dtype=np.float64)
+        return np.bincount(self.arc_to_edge, weights=arc_vec, minlength=self.n_edges)
+
+    def bpr_unit_cost(self, unit_flow: np.ndarray) -> np.ndarray:
+        t0 = self.bpr_t0 if self.directional_bpr else self.edge_t0
+        cap = self.bpr_cap if self.directional_bpr else self.edge_cap
+        alpha = self.bpr_alpha if self.directional_bpr else self.edge_alpha
+        beta = self.bpr_beta if self.directional_bpr else self.edge_beta
+        r = np.maximum(unit_flow, 0.0) / cap
+        return t0 * (1.0 + alpha * np.power(r, beta))
+
+    def bpr_unit_deriv(self, unit_flow: np.ndarray) -> np.ndarray:
+        t0 = self.bpr_t0 if self.directional_bpr else self.edge_t0
+        cap = self.bpr_cap if self.directional_bpr else self.edge_cap
+        alpha = self.bpr_alpha if self.directional_bpr else self.edge_alpha
+        beta = self.bpr_beta if self.directional_bpr else self.edge_beta
+        r = np.maximum(unit_flow, 0.0) / cap
+        bm1 = np.maximum(beta - 1.0, 0.0)
+        return np.where(
+            (alpha > 0.0) & (beta > 0.0),
+            t0 * alpha * beta / cap * np.power(r, bm1),
+            0.0,
+        )
+
+    def bpr_arc_cost(self, arc_flow: np.ndarray) -> np.ndarray:
+        u_flow = self.arc_to_bpr_sum(arc_flow)
+        c_u = self.bpr_unit_cost(u_flow)
+        return c_u if self.directional_bpr else c_u[self.arc_to_edge]
 
     def bpr_edge_cost(self, edge_flow: np.ndarray) -> np.ndarray:
         r = np.maximum(edge_flow, 0.0) / self.edge_cap
@@ -406,31 +473,41 @@ class CSRGraph:
                 valid_dests = dests[valid_mask]
                 valid_trips = trips_arr[valid_mask]
                 node_load = np.bincount(valid_dests, weights=valid_trips, minlength=n_rn)
-                # Traverse active tree nodes in strictly descending distance order (exact post-order)
-                reach_nodes = np.nonzero(pred_row >= 0)[0]
-                if reach_nodes.size == 0:
+                # Exact O(N) Kahn post-order over predecessor tree (100% immune to float64 distance ties)
+                reach_nodes = np.nonzero(pred_row >= 0)[0].tolist()
+                if not reach_nodes:
                     continue
-                order = reach_nodes[np.argsort(dist_row[reach_nodes])[::-1]]
                 pred_list = pred_row.tolist()
                 load_list = node_load.tolist()
-                for cur in order.tolist():
-                    ld = load_list[cur]
-                    if ld <= 0.0:
-                        continue
+                child_cnt = [0] * n_rn
+                for v in reach_nodes:
+                    pu = pred_list[v]
+                    if pu >= 0:
+                        child_cnt[pu] += 1
+                queue_leaves = [v for v in reach_nodes if child_cnt[v] == 0]
+                q_head = 0
+                while q_head < len(queue_leaves):
+                    cur = queue_leaves[q_head]
+                    q_head += 1
                     pu = pred_list[cur]
                     if pu < 0:
                         continue
-                    slot = pair_to_slot[pu * n_rn + cur]
-                    aidx = slot_best_list[slot]
-                    y[aidx] += ld
-                    load_list[pu] += ld
-                    assigned_hops += 1
+                    ld = load_list[cur]
+                    if ld > 0.0:
+                        slot = pair_to_slot[pu * n_rn + cur]
+                        aidx = slot_best_list[slot]
+                        y[aidx] += ld
+                        load_list[pu] += ld
+                        assigned_hops += 1
+                    child_cnt[pu] -= 1
+                    if child_cnt[pu] == 0 and pred_list[pu] >= 0:
+                        queue_leaves.append(pu)
             return y, assigned_hops, disconnected, "scipy_csgraph"
 
         # Zero-dependency flat-array Python Dijkstra fallback
         slot_costs_list = slot_costs_pos.tolist()
         for src, dests, trips_arr, od_idxs in origin_groups:
-            dist_list, pred_list = self._dijkstra_python(src, slot_costs_list)
+            _dist_list, pred_list = self._dijkstra_python(src, slot_costs_list)
             node_load = [0.0] * n_rn
             any_valid = False
             for d_node, tr, oidx in zip(dests.tolist(), trips_arr.tolist(), od_idxs.tolist()):
@@ -441,16 +518,28 @@ class CSRGraph:
                     any_valid = True
             if not any_valid:
                 continue
-            reach = [(dist_list[i], i) for i in range(n_rn) if pred_list[i] >= 0]
-            reach.sort(reverse=True)
-            for _dval, cur in reach:
-                ld = node_load[cur]
-                if ld <= 0.0:
-                    continue
+            reach_nodes = [i for i in range(n_rn) if pred_list[i] >= 0]
+            child_cnt = [0] * n_rn
+            for v in reach_nodes:
+                pu = pred_list[v]
+                if pu >= 0:
+                    child_cnt[pu] += 1
+            queue_leaves = [v for v in reach_nodes if child_cnt[v] == 0]
+            q_head = 0
+            while q_head < len(queue_leaves):
+                cur = queue_leaves[q_head]
+                q_head += 1
                 pu = pred_list[cur]
-                slot = pair_to_slot[pu * n_rn + cur]
-                aidx = slot_best_list[slot]
-                y[aidx] += ld
-                node_load[pu] += ld
-                assigned_hops += 1
+                if pu < 0:
+                    continue
+                ld = node_load[cur]
+                if ld > 0.0:
+                    slot = pair_to_slot[pu * n_rn + cur]
+                    aidx = slot_best_list[slot]
+                    y[aidx] += ld
+                    node_load[pu] += ld
+                    assigned_hops += 1
+                child_cnt[pu] -= 1
+                if child_cnt[pu] == 0 and pred_list[pu] >= 0:
+                    queue_leaves.append(pu)
         return y, assigned_hops, disconnected, "python_csr"

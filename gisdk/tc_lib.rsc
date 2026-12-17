@@ -872,3 +872,60 @@ Macro "tc_matrix_fill" (path, ids, vals)
   return({1, done, n})
 
 endMacro
+
+// Read matrix row/column index labels and core names natively inside GISDK
+// (positional COM cannot hold a Matrix handle across calls).
+Macro "tc_matrix_meta" (path)
+
+  on Error goto failed
+  m = OpenMatrix(path, null, null)
+  cores = GetMatrixCoreNames(m)
+  cur = CreateMatrixCurrency(m, null, null, null, null)
+  r_ids = GetMatrixRowLabels(cur)
+  c_ids = GetMatrixColumnLabels(cur)
+  return({1, r_ids, c_ids, cores})
+failed:
+  return({0, "error"})
+
+endMacro
+
+// Read a block of cells from a specific matrix core (passing null/"" reads default first core).
+Macro "tc_matrix_rows_core" (path, core, rows, cols)
+
+  on Error goto failed
+  m = OpenMatrix(path, null, null)
+  target = core
+  if target = null then do
+    cores = GetMatrixCoreNames(m)
+    target = cores[1]
+  end
+  if Len(target) = 0 then do
+    cores = GetMatrixCoreNames(m)
+    target = cores[1]
+  end
+  cur = CreateMatrixCurrency(m, target, null, null, null)
+  vals = GetMatrixValues(cur, rows, cols)
+  return({1, vals, target})
+failed:
+  return({0, "error"})
+
+endMacro
+
+// Dynamically create a brand-new .mtx with arbitrary zone IDs and multi-core support
+// from a CSV (FromZone,ToZone,<core1>,<core2>...) via OpenTable("CSV") + CreateMatrixFromView.
+Macro "tc_matrix_from_csv" (csv_path, mtx_path, core_fields)
+
+  on Error goto failed
+  vw = OpenTable("DSH_CSV_MTX", "CSV", {csv_path, null})
+  opts = {{"File Name", mtx_path}, {"Label", core_fields[1]}, {"Type", "Double"}}
+  m = CreateMatrixFromView(core_fields[1], vw + "|", "FromZone", "ToZone", core_fields, opts)
+  CloseView(vw)
+  cur = CreateMatrixCurrency(m, null, null, null, null)
+  r_ids = GetMatrixRowLabels(cur)
+  c_ids = GetMatrixColumnLabels(cur)
+  cores = GetMatrixCoreNames(m)
+  return({1, r_ids, c_ids, cores})
+failed:
+  return({0, "error"})
+
+endMacro

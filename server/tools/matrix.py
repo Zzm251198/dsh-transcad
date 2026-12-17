@@ -68,16 +68,91 @@ def _verify_csv_integrity(csv_path: str) -> dict[str, Any]:
     }
 
 
+def _run_matrix_macro(name: str, *call_args: Any) -> Any:
+    """Invoke a GISDK matrix macro, auto-rebuilding the UI database once if the macro is newly added."""
+    try:
+        return DRIVER.macro(name, ensure_macro_db(), *call_args)
+    except GisdkError as exc:
+        if "couldn't find macro" not in exc.message.lower():
+            raise
+        tool_macro_build({})
+        return DRIVER.macro(name, ensure_macro_db(), *call_args)
+
+
+def _create_matrix_from_csv_dynamic(
+    out_mtx: str,
+    ids: list[str],
+    core_matrices: dict[str, list[float]],
+) -> dict[str, Any]:
+    """Create a brand-new multi-core .mtx with arbitrary zone IDs via OpenTable('CSV') + CreateMatrixFromView."""
+    import csv as _csv
+
+    n = len(ids)
+    # TransCAD CSV field names should be concise ASCII tokens
+    core_names = [re.sub(r"[^A-Za-z0-9_]+", "_", str(c)).strip("_") or f"Core{i+1}" for i, c in enumerate(core_matrices)]
+    tmp_csv = os.path.splitext(out_mtx)[0] + ".__cmfv_src.csv"
+    os.makedirs(os.path.dirname(os.path.abspath(out_mtx)) or ".", exist_ok=True)
+    if os.path.exists(out_mtx):
+        try:
+            os.remove(out_mtx)
+        except OSError:
+            pass
+    try:
+        with open(tmp_csv, "w", encoding="ascii", errors="replace", newline="") as fh:
+            w = _csv.writer(fh)
+            w.writerow(["FromZone", "ToZone", *core_names])
+            val_lists = list(core_matrices.values())
+            for i in range(n):
+                oz = ids[i]
+                base = i * n
+                for j in range(n):
+                    dz = ids[j]
+                    idx = base + j
+                    row_vals = [vals[idx] if idx < len(vals) else 0.0 for vals in val_lists]
+                    w.writerow([oz, dz, *row_vals])
+        start_watchdog()
+        before = len(DIALOG_LOG)
+        res = _run_matrix_macro("tc_matrix_from_csv", os.path.abspath(tmp_csv), os.path.abspath(out_mtx), core_names)
+        with DIALOG_LOCK:
+            dialogs = DIALOG_LOG[before:]
+        ok = bool(
+            not dialogs
+            and isinstance(res, (list, tuple))
+            and len(res) >= 4
+            and res[0] == 1
+            and os.path.exists(out_mtx)
+            and os.path.getsize(out_mtx) > 0
+        )
+        return {
+            "ok": ok,
+            "method": "CreateMatrixFromView",
+            "matrix": os.path.abspath(out_mtx),
+            "ids": list(res[1]) if (ok and isinstance(res[1], (list, tuple))) else ids,
+            "cores": list(res[3]) if (ok and isinstance(res[3], (list, tuple))) else core_names,
+            "cells_written": n * n * len(core_names),
+            "engine": _jsonable(res),
+            "dialogs": dialogs or None,
+        }
+    finally:
+        for stale in (tmp_csv, os.path.splitext(tmp_csv)[0] + ".dcc"):
+            if os.path.exists(stale):
+                try:
+                    os.remove(stale)
+                except OSError:
+                    pass
+
+
 @DEFAULT_REGISTRY.tool(
     'tc_matrix_create',
-    "Create a TransCAD matrix (.mtx) by copying a shipped template and filling the whole grid in one call. CreateMatrix cannot create one on this build, so the copy-plus-fill route is what works: the tc_matrix_fill macro writes n x n cells through one Matrix Currency and the values read back identical.",
+    "Create a TransCAD matrix (.mtx) with arbitrary zone IDs and core names via CreateMatrixFromView (no template ID ceiling), or copy-and-fill an explicit template .mtx when `template` is passed.",
     {
             "type": "object",
             "properties": {
                 "ids": {"type": "array", "items": {"type": "string"},
-                        "description": "matrix ids, e.g. [\"1\",\"2\",\"3\"] - they must already exist in the template"},
+                        "description": "matrix zone ids, e.g. [\"10\",\"20\",\"105\"] (arbitrary IDs supported dynamically)"},
                 "out": S("output .mtx path; default matrix/matrix.mtx"),
-                "template": S("an existing .mtx to copy; defaults to the shipped ASSIGN.MTX"),
+                "core": S("core name for single-core dynamic matrix creation; default 'Trips'"),
+                "template": S("optional existing .mtx to copy instead of dynamic CreateMatrixFromView"),
                 "values": {"type": "array", "items": {"type": "number"},
                            "description": "row-major n*n numbers; omitted means every cell gets fill"},
                 "fill": N("value for every cell when values is omitted; default 0"),
@@ -87,14 +162,7 @@ def _verify_csv_integrity(csv_path: str) -> dict[str, Any]:
         },
 )
 def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
-    """Create an .mtx by copying a template and filling the whole grid in one call.
-
-    Measured 2026-12-09: CreateMatrix rejects its first argument in every shape, so a
-    matrix cannot be born from nothing. A copy of a shipped matrix can be filled - the
-    tc_matrix_fill macro writes the n x n block through a single Matrix Currency and
-    answered [1, 36, 6] for a 6x6 OD table, values reading back identical. The ids must
-    already exist in the template: they are labels, not positions.
-    """
+    """Create a TransCAD .mtx dynamically via CreateMatrixFromView (arbitrary IDs) or via explicit template."""
     ids = [str(v) for v in (args.get("ids") or [])]
     if not ids:
         raise GisdkError("tc_matrix_create",
@@ -102,7 +170,48 @@ def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
                          kind_override="missing_required_argument")
     n = len(ids)
     out, out_info = resolve_path(str(args.get("out") or "matrix/matrix.mtx"), kind="out")
+    fill = float(args.get("fill") or 0.0)
+    values = args.get("values")
+    if values is None:
+        values = [fill] * (n * n)
+    try:
+        values = [float(v) for v in values]
+    except (TypeError, ValueError):
+        raise GisdkError("tc_matrix_create", "values must be numbers",
+                         kind_override="wrong_argument_type")
+    if len(values) < n * n:
+        values = list(values) + [fill] * (n * n - len(values))
+    values = list(values)[: n * n]
+
     template = args.get("template")
+    core_label = str(args.get("core") or "Trips").strip() or "Trips"
+
+    # Prefer dynamic CreateMatrixFromView whenever no explicit template is requested (supports arbitrary zone IDs)
+    if not template:
+        dyn = _create_matrix_from_csv_dynamic(out, ids, {core_label: values})
+        if dyn["ok"]:
+            payload: dict[str, Any] = {
+                "ok": True,
+                "method": "CreateMatrixFromView",
+                "matrix": out,
+                "template": None,
+                "ids": dyn["ids"],
+                "cores": dyn["cores"],
+                "cells": n * n,
+                "cells_written": dyn["cells_written"],
+                "fill": fill,
+                "engine": dyn["engine"],
+                "path_info": out_info,
+            }
+            check = ids[: min(2, n)]
+            try:
+                back = tool_matrix_values({"path": out, "rows": check, "columns": check, "core": dyn["cores"][0]})
+                payload["readback"] = back.get("values")
+                payload["readback_ok"] = back.get("ok")
+            except GisdkError as exc:
+                payload["readback_error"] = exc.message
+            return payload
+
     if template:
         source, source_info = resolve_path(str(template), kind="in")
         if not os.path.exists(source):
@@ -119,25 +228,13 @@ def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
     os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
     shutil.copyfile(source, out)
 
-    fill = float(args.get("fill") or 0.0)
-    values = args.get("values")
-    if values is None:
-        values = [fill] * (n * n)
-    try:
-        values = [float(v) for v in values]
-    except (TypeError, ValueError):
-        raise GisdkError("tc_matrix_create", "values must be numbers",
-                         kind_override="wrong_argument_type")
-    if len(values) < n * n:
-        values = list(values) + [fill] * (n * n - len(values))
-    values = list(values)[: n * n]
-
     db = ensure_macro_db()
     start_watchdog()
     before = len(DIALOG_LOG)
     result = DRIVER.macro("tc_matrix_fill", db, out, ids, values)
-    payload: dict[str, Any] = {
+    payload = {
         "ok": True,
+        "method": "template_fill",
         "matrix": out,
         "template": source,
         "ids": ids,
@@ -146,8 +243,6 @@ def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
         "engine": _jsonable(result),
         "path_info": out_info,
         "template_path_info": source_info,
-        "note": ("the file is a copy of a shipped matrix; its cell ids come from that "
-                 "template, and every requested id must already exist in it"),
     }
     if isinstance(result, (list, tuple)) and result and result[0] == 1 and len(result) > 1:
         payload["cells_written"] = _jsonable(result[1])
@@ -170,25 +265,21 @@ def tool_matrix_create(args: dict[str, Any]) -> dict[str, Any]:
 
 @DEFAULT_REGISTRY.tool(
     'tc_matrix_values',
-    "Read a block of cells from a matrix (.mtx): rows and columns are both arrays of ids, and the result nests one array per row.",
+    "Read a block of cells from a matrix (.mtx) for the default or specified core: rows and columns are both arrays of ids, and the result nests one array per row.",
     {
             "type": "object",
             "properties": {
                 "path": S("path to a .mtx file"),
                 "rows": {"type": "array", "items": {"type": "string"}, "description": "row ids as they appear in the matrix"},
                 "columns": {"type": "array", "items": {"type": "string"}, "description": "column ids as they appear in the matrix"},
+                "core": S("optional matrix core name (e.g. 'HBNW'); omitted reads first core"),
             },
             "required": ["path", "rows", "columns"],
             "additionalProperties": False,
         },
 )
 def tool_matrix_values(args: dict[str, Any]) -> dict[str, Any]:
-    """Read a block of cells: rows x columns, both given as id arrays.
-
-    Measured: GetMatrixValues(currency, rows, columns) wants BOTH arguments as arrays -
-    a single row id as a String answers "Parameter 2 has wrong type ... Expected Array,
-    found String". The result is a nested array, one inner array per row.
-    """
+    """Read a block of cells: rows x columns, both given as id arrays, with optional core name."""
     path, info = resolve_path(_require(args.get("path"), "path"))
     if not os.path.exists(path):
         raise GisdkError("tc_matrix_values", "matrix file not found: %s" % path, kind_override="missing_file")
@@ -202,25 +293,32 @@ def tool_matrix_values(args: dict[str, Any]) -> dict[str, Any]:
         )
     rows = [str(r) for r in rows]
     columns = [str(c) for c in columns]
-    db = ensure_macro_db()
+    core = str(args.get("core") or "").strip()
     start_watchdog()
     before = len(DIALOG_LOG)
-    result = DRIVER.macro("tc_matrix_rows", db, os.path.abspath(path), rows, columns)
+    if core:
+        result = _run_matrix_macro("tc_matrix_rows_core", os.path.abspath(path), core, rows, columns)
+    else:
+        result = _run_matrix_macro("tc_matrix_rows", os.path.abspath(path), rows, columns)
+    db = ensure_macro_db()
     payload: dict[str, Any] = {
         "ok": True,
         "matrix": os.path.abspath(path),
+        "core": core or None,
         "rows": rows,
         "columns": columns,
         "path_info": info,
         "ui_database": db,
     }
     if isinstance(result, (list, tuple)) and result:
-        if result[0] == 1 and len(result) == 2:
+        if result[0] == 1 and len(result) >= 2:
             payload["values"] = _jsonable(result[1])
+            if len(result) >= 3 and result[2]:
+                payload["core"] = str(result[2])
         else:
             payload["ok"] = False
             payload["kind"] = "engine_rejected"
-            payload["hint"] = "one of the ids is not in this matrix; ids are labels, not positions"
+            payload["hint"] = "check that the core name and every row/column id exist in this matrix"
     with DIALOG_LOCK:
         dialogs = DIALOG_LOG[before:]
     if dialogs:
@@ -379,6 +477,7 @@ def tool_matrix_cell(args: dict[str, Any]) -> dict[str, Any]:
                 "x": {"type": "integer"},
                 "y": {"type": "integer"},
                 "source": {"type": "string"},
+                "core": {"type": "string", "description": "optional .mtx core name when kind='matrix'"},
                 "rows": {"type": "array", "items": {"type": "string"}},
                 "columns": {"type": "array", "items": {"type": "string"}},
             },
@@ -477,12 +576,16 @@ def tool_export_table(args: dict[str, Any]) -> dict[str, Any]:
         source = _require(args.get("source"), "source")
         row_ids = [str(r) for r in (args.get("rows") or [])]
         col_ids = [str(c) for c in (args.get("columns") or [])]
+        core = str(args.get("core") or "").strip()
         if not row_ids or not col_ids:
             raise GisdkError("tc_export_table", "kind=matrix needs rows and columns",
                              kind_override="missing_required_argument")
-        result = _run_macro("tc_matrix_rows", source, row_ids, col_ids)
+        if core:
+            result = _run_macro("tc_matrix_rows_core", source, core, row_ids, col_ids)
+        else:
+            result = _run_macro("tc_matrix_rows", source, row_ids, col_ids)
         if not isinstance(result, (list, tuple)) or len(result) < 2 or result[0] != 1:
-            return fail(GisdkError("tc_matrix_rows", "macro returned no values",
+            return fail(GisdkError("tc_matrix_rows", f"macro returned no values (core={core or 'default'})",
                                    kind_override="engine_rejected"))
         columns = ["row"] + col_ids
         rows = []

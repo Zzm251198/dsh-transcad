@@ -1,6 +1,6 @@
 {
   "name": "dsh-transcad",
-  "version": "0.31.0",
+  "version": "0.31.1",
   "description": "Cross-host (dsh / Antigravity / Codex / MCP) automation plugin for TransCAD 6.0: modular 54-tool MCP server (optional 4-tool Discovery + COM STA worker + safe-mode & strict workdir sandbox), in-process AequilibraE/GMNS backend (SQLite topological triggers, OMX v0.2 matrices, CSR + Bi-conjugate Frank-Wolfe BFW, 4-step gravity demand, Time-Sliced Quasi-DTA, Select-Link), hierarchical TAZ & contract-checked learned scorers, FFB CSV export, and offline 3-state delivery gate.",
   "homepage": "https://github.com/Zzm251198/dsh-transcad",
   "repository": {

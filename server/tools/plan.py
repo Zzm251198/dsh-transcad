@@ -18,11 +18,29 @@ from server.driver.com import DRIVER, GisdkError, _arg_summary
 from server.driver.helpers import _jsonable, _require, fail
 from server.driver.media import verify_step
 from server.driver.ui import DIALOG_LOCK, DIALOG_LOG, start_watchdog, sweep_dialogs
-from server.registry import A, DEFAULT_REGISTRY, N, O, S, strict_dumps as _strict_dumps
+from server.registry import (
+    A,
+    DEFAULT_REGISTRY,
+    N,
+    O,
+    S,
+    invoke_handler_safely,
+    strict_dumps as _strict_dumps,
+)
+
+
+def _plan_tool_specs() -> dict[str, dict[str, Any]]:
+    """Index all registered tools by both full name (`tc_*`) and bare step name (`*`)."""
+    out: dict[str, dict[str, Any]] = {}
+    for name, spec in DEFAULT_REGISTRY.index.items():
+        out[name] = spec
+        bare = name.removeprefix("tc_")
+        out.setdefault(bare, spec)
+    return out
 
 
 def _plan_tool_map() -> dict[str, Any]:
-    return {name: spec['handler'] for name, spec in DEFAULT_REGISTRY.index.items()}
+    return {name: spec["handler"] for name, spec in _plan_tool_specs().items()}
 
 
 PKG_ROOT = REPO_ROOT
@@ -295,11 +313,12 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
     resume = bool(args.get("resume", False))
     use_cache = bool(args.get("use_cache", resume))
     plan_id = re.sub(r"[^A-Za-z0-9._-]+", "_", str(args.get("plan_id") or "default")).strip("_") or "default"
-    journal_dir = os.path.abspath(
+    raw_jdir = (
         args.get("journal_dir")
         or os.environ.get("TRANSCAD_JOURNAL_DIR")
         or os.path.join(WORKDIR, ".transcad-runs")
     )
+    journal_dir, _ = resolve_path(str(raw_jdir), kind="out")
     os.makedirs(journal_dir, exist_ok=True)
     run_id = time.strftime("%Y%m%d-%H%M%S") + f"-{int(time.time() * 1000) % 1000:03d}"
     quarantined: list[str] = []
@@ -352,23 +371,26 @@ def tool_plan_run(args: dict[str, Any]) -> dict[str, Any]:
                 continue
 
         started = time.time()
-        handler = _plan_tool_map().get(tool)
-        if handler is None:
-            record.update({"ok": False, "error": f"unknown step tool {tool!r}", "known": sorted(_plan_tool_map())})
+        spec = _plan_tool_specs().get(tool)
+        if spec is None:
+            known = sorted({n.removeprefix("tc_") for n in DEFAULT_REGISTRY.index})
+            record.update({"ok": False, "error": f"unknown step tool {tool!r}", "known": known})
             any_failed = True
             record["ms"] = int((time.time() - started) * 1000)
             journal["steps"].append(record)
             if stop_on_error:
                 break
             continue
-        try:
-            result = handler(step_args)
-        except GisdkError as exc:
-            result = fail(exc)
-        except Exception as exc:  # a step must never kill the run
-            result = {"ok": False, "error": {"message": f"{type(exc).__name__}: {exc}"}}
+        _step_ok, result = invoke_handler_safely(
+            spec["handler"],
+            step_args,
+            tool_name=spec["name"],
+            tier=spec.get("tier"),
+            gisdk_error_cls=GisdkError,
+            fail_fn=fail,
+        )
         record["result"] = result
-        record["ok"] = bool(result.get("ok"))
+        record["ok"] = bool(_step_ok and result.get("ok"))
         record["cached"] = False
         record["ms"] = int((time.time() - started) * 1000)
         state_patch: dict[str, Any] = {}

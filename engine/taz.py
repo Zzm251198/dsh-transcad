@@ -50,6 +50,34 @@ DEFAULT_AVOID_CLASSES = (
 # --------------------------------------------------------------------------- dbf / shp
 
 
+def _truncate_gbk_safe(text: str, width: int) -> bytes:
+    """Encode `text` to GBK without ever slicing a multi-byte Chinese character in half."""
+    out = bytearray()
+    for ch in str(text):
+        chunk = ch.encode("gbk", "replace")
+        if len(out) + len(chunk) > width:
+            break
+        out.extend(chunk)
+    return bytes(out).ljust(width, b" ")
+
+
+def _format_dbf_numeric(value, width: int, dec: int) -> bytes:
+    """Format a dBASE III numeric field without truncating significant digits."""
+    num = float(value or 0.0)
+    cur_dec = max(0, int(dec))
+    while cur_dec >= 0:
+        text = ("%.*f" % (cur_dec, num)) if cur_dec else str(int(round(num)))
+        if len(text) <= width:
+            return text.encode("ascii", "replace").rjust(width, b" ")
+        cur_dec -= 1
+    # Integer part exceeds field width: saturate cleanly rather than silently chopping least-significant digits
+    if num < 0:
+        sat = "-" + ("9" * max(1, width - 1))
+    else:
+        sat = "9" * width
+    return sat[:width].encode("ascii").rjust(width, b" ")
+
+
 def _dbf_bytes(fields, records):
     """dBASE III table with 20 reserved header bytes required by TransCAD."""
     rows = []
@@ -58,10 +86,9 @@ def _dbf_bytes(fields, records):
         for name, kind, width, dec in fields:
             value = rec.get(name, "")
             if kind == "N":
-                text = ("%.*f" % (dec, float(value))) if dec else str(int(round(float(value or 0))))
-                raw += text.encode("ascii", "replace").rjust(width)[:width]
+                raw += _format_dbf_numeric(value, width, dec)
             else:
-                raw += str(value).encode("gbk", "replace").ljust(width)[:width]
+                raw += _truncate_gbk_safe(value, width)
         rows.append(b" " + raw)
     header_len = 32 + 32 * len(fields) + 1
     row_len = 1 + sum(f[2] for f in fields)
@@ -153,8 +180,10 @@ def write_layer(path, shape_type, shapes, fields, records):
 
 
 def haversine_km(a, b):
-    lon1, lat1 = a
-    lon2, lat2 = b
+    lon1, lat1 = float(a[0]), float(a[1])
+    lon2, lat2 = float(b[0]), float(b[1])
+    if abs(lon1) > 180.0 or abs(lat1) > 90.0 or abs(lon2) > 180.0 or abs(lat2) > 90.0:
+        return math.hypot(lon2 - lon1, lat2 - lat1) / 1000.0
     r = 6371.0088
     p1, p2 = math.radians(lat1), math.radians(lat2)
     dp = p2 - p1
@@ -202,10 +231,15 @@ def ensure_closed(ring):
 
 
 def ring_area_km2(ring):
-    """Local metric projection + shoelace formula."""
+    """Metric polygon area in km^2 (auto-detects WGS84 degrees vs projected planar meters)."""
     r = ensure_closed(ring)
     if len(r) < 4:
         return 0.0
+    if any(abs(p[0]) > 180.0 or abs(p[1]) > 90.0 for p in r):
+        area_m2 = 0.0
+        for i in range(len(r) - 1):
+            area_m2 += r[i][0] * r[i + 1][1] - r[i + 1][0] * r[i][1]
+        return abs(area_m2) / 2.0 / 1_000_000.0
     lat0 = sum(p[1] for p in r[:-1]) / max(1, len(r) - 1)
     kx = 111.320 * math.cos(math.radians(lat0))
     ky = 110.574

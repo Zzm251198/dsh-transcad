@@ -117,6 +117,43 @@ SEARCH_SYNONYMS: dict[str, list[str]] = {
 }
 
 
+_REDIRECT_TLS = threading.local()
+_STDOUT_WRAP_LOCK = threading.Lock()
+
+
+class _ThreadAwareStdout:
+    """Thread-safe stdout proxy: routes writes to sys.stderr ONLY on threads that opted in."""
+
+    def __init__(self, wrapped: Any) -> None:
+        self._wrapped = wrapped
+
+    def _target(self) -> Any:
+        return sys.stderr if getattr(_REDIRECT_TLS, "to_stderr", False) else self._wrapped
+
+    def write(self, s: str) -> int:
+        return self._target().write(s)
+
+    def flush(self) -> None:
+        self._target().flush()
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._target(), name)
+
+
+@contextlib.contextmanager
+def redirect_thread_stdout_to_stderr():
+    """Redirect stdout->stderr strictly for the calling thread without hijacking MCP main stdout."""
+    with _STDOUT_WRAP_LOCK:
+        if not isinstance(sys.stdout, _ThreadAwareStdout):
+            sys.stdout = _ThreadAwareStdout(sys.stdout)
+    prev = getattr(_REDIRECT_TLS, "to_stderr", False)
+    _REDIRECT_TLS.to_stderr = True
+    try:
+        yield
+    finally:
+        _REDIRECT_TLS.to_stderr = prev
+
+
 def invoke_handler_safely(
     handler: Callable[[dict[str, Any]], Any],
     arguments: dict[str, Any],
@@ -126,7 +163,7 @@ def invoke_handler_safely(
     gisdk_error_cls: type[BaseException] | None = None,
     fail_fn: Callable[[Any], dict[str, Any]] | None = None,
 ) -> tuple[bool, dict[str, Any]]:
-    """Invoke a tool handler with safety tier guard, stdout redirect, and SystemExit/sandbox trapping."""
+    """Invoke a tool handler with safety tier guard, thread-safe stdout isolation, and SystemExit/sandbox trapping."""
     eff_tier = tier or (classify_tool_tier(tool_name) if tool_name else "compute")
     if safe_mode_enabled() and eff_tier == "raw_exec":
         return False, {
@@ -137,7 +174,7 @@ def invoke_handler_safely(
             "message": f"tool {tool_name!r} (tier='raw_exec') is disabled while TRANSCAD_SAFE_MODE=1",
         }
     try:
-        with contextlib.redirect_stdout(sys.stderr):
+        with redirect_thread_stdout_to_stderr():
             payload = handler(arguments)
         if isinstance(payload, dict):
             return bool(payload.get("ok", True)), payload
@@ -161,12 +198,24 @@ def invoke_handler_safely(
 
 
 class JobManager:
-    """Thread-safe async background job queue with progress tracking for long-running compute tasks."""
+    """Thread-safe async background job queue with bounded history & thread-isolated stdout."""
 
-    def __init__(self, max_workers: int = 2) -> None:
+    def __init__(self, max_workers: int = 2, max_jobs: int = 200) -> None:
         self._pool = concurrent.futures.ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="dsh-job")
         self._lock = threading.Lock()
         self._jobs: dict[str, dict[str, Any]] = {}
+        self._max_jobs = max(10, int(max_jobs))
+
+    def _evict_locked(self) -> None:
+        if len(self._jobs) <= self._max_jobs:
+            return
+        finished = sorted(
+            (j for j in self._jobs.values() if j["status"] in ("completed", "failed")),
+            key=lambda j: j.get("finished_at") or j["created_at"],
+        )
+        while len(self._jobs) > self._max_jobs and finished:
+            old = finished.pop(0)
+            self._jobs.pop(old["job_id"], None)
 
     def submit(self, label: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
         job_id = f"job-{uuid.uuid4().hex[:10]}"
@@ -184,27 +233,27 @@ class JobManager:
         }
         with self._lock:
             self._jobs[job_id] = entry
-
-        def _update_progress(info: dict[str, Any]) -> None:
-            with self._lock:
-                self._jobs[job_id]["progress"] = dict(info)
+            self._evict_locked()
 
         def _runner() -> None:
             with self._lock:
-                self._jobs[job_id]["status"] = "running"
-                self._jobs[job_id]["started_at"] = time.time()
+                if job_id in self._jobs:
+                    self._jobs[job_id]["status"] = "running"
+                    self._jobs[job_id]["started_at"] = time.time()
             try:
-                with contextlib.redirect_stdout(sys.stderr):
+                with redirect_thread_stdout_to_stderr():
                     res = fn(*args, **kwargs)
                 with self._lock:
-                    self._jobs[job_id]["status"] = "completed"
-                    self._jobs[job_id]["result"] = res
-                    self._jobs[job_id]["finished_at"] = time.time()
+                    if job_id in self._jobs:
+                        self._jobs[job_id]["status"] = "completed"
+                        self._jobs[job_id]["result"] = res
+                        self._jobs[job_id]["finished_at"] = time.time()
             except Exception as exc:
                 with self._lock:
-                    self._jobs[job_id]["status"] = "failed"
-                    self._jobs[job_id]["error"] = f"{type(exc).__name__}: {exc}"
-                    self._jobs[job_id]["finished_at"] = time.time()
+                    if job_id in self._jobs:
+                        self._jobs[job_id]["status"] = "failed"
+                        self._jobs[job_id]["error"] = f"{type(exc).__name__}: {exc}"
+                        self._jobs[job_id]["finished_at"] = time.time()
 
         self._pool.submit(_runner)
         return {

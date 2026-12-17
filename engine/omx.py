@@ -208,16 +208,23 @@ class OMXFile:
         else:
             raise ValueError(f"Unsupported OMX format: {format!r}")
 
-        return {
+        res = {
             "ok": True,
             "path": os.path.abspath(path),
             "backend": self.backend_used,
+            "standard_hdf5": self.backend_used == "hdf5",
             "omx_version": self.omx_version,
             "shape": list(self.shape),
             "matrices": self.list_matrices(),
             "lookups": list(self.lookups.keys()),
             "bytes": os.path.getsize(path),
         }
+        if self.backend_used != "hdf5":
+            res["interoperability_warning"] = (
+                "h5py is not installed; file was saved as an internal ZIP-NPY container rather than "
+                "standard HDF5 OMX v0.2. Install h5py for native TransCAD/AequilibraE/ActivitySim exchange."
+            )
+        return res
 
     @classmethod
     def load(cls, path: str) -> "OMXFile":

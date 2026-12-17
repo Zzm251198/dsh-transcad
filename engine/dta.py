@@ -23,10 +23,68 @@ from typing import Any, Sequence
 
 import numpy as np
 
-from .assignment import TrafficAssignment
+from .assignment import TrafficAssignment, _exact_bisection_line_search, _prepare_origin_groups
 from .graph import CSRGraph, _HAS_SCIPY, _csr_matrix, _scipy_dijkstra
 from .omx import OMXFile
 from .schema import NetworkBundle, export_gmns
+
+
+def _meter_downstream_arrivals(
+    graph: CSRGraph,
+    x_arc: np.ndarray,
+    queue_veh: np.ndarray,
+    cap_slice: np.ndarray,
+    road_mask: np.ndarray,
+    passes: int = 4,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Propagate upstream bottleneck outflow limits so queued vehicles cannot teleport downstream.
+
+    Returns `(metered_edge_arrivals, demand_e)` where `demand_e = queue_veh + metered_edge_arrivals`.
+    """
+    if graph.n_arcs == 0:
+        return np.zeros(graph.n_edges, dtype=np.float64), queue_veh.copy()
+
+    metered_arc = np.asarray(x_arc, dtype=np.float64).copy()
+    is_road_arc = road_mask[graph.arc_to_edge]
+    n_nodes = graph.n_nodes
+    arc_u = graph.arc_u
+    arc_v = graph.arc_v
+    arc_e = graph.arc_to_edge
+    thru = graph.thru_mask
+
+    for _ in range(max(1, int(passes))):
+        edge_arr = graph.arc_to_edge_sum(metered_arc)
+        demand_e = np.where(road_mask, queue_veh + edge_arr, edge_arr)
+        rho_e = np.where(
+            road_mask & (demand_e > 1e-9),
+            np.minimum(1.0, cap_slice / np.maximum(demand_e, 1e-9)),
+            1.0,
+        )
+        # Aggregate incoming demand and discharged outflow at each through-node
+        in_raw = np.zeros(n_nodes, dtype=np.float64)
+        in_out = np.zeros(n_nodes, dtype=np.float64)
+        road_idx = np.nonzero(is_road_arc & (metered_arc > 1e-9))[0]
+        if road_idx.size == 0:
+            break
+        v_nodes = arc_v[road_idx]
+        e_idx = arc_e[road_idx]
+        a_flow = metered_arc[road_idx]
+        np.add.at(in_raw, v_nodes, a_flow)
+        np.add.at(in_out, v_nodes, a_flow * rho_e[e_idx])
+
+        # Node pass-through ratio phi[u] <= 1.0 throttles outgoing road arcs from bottlenecked nodes
+        phi = np.where(in_raw > 1e-9, np.minimum(1.0, in_out / np.maximum(in_raw, 1e-9)), 1.0)
+        # Only throttle downstream road arcs originating at non-origin through nodes that actually received throttled inflow
+        out_scale = np.where(is_road_arc & thru[arc_u] & (in_raw[arc_u] > 1e-9), phi[arc_u], 1.0)
+        new_metered = np.minimum(x_arc, x_arc * out_scale)
+        if float(np.max(np.abs(new_metered - metered_arc))) <= 1e-6:
+            metered_arc = new_metered
+            break
+        metered_arc = new_metered
+
+    edge_arr = graph.arc_to_edge_sum(metered_arc)
+    demand_e = np.where(road_mask, queue_veh + edge_arr, edge_arr)
+    return edge_arr, demand_e
 
 
 def run_quasi_dta(
@@ -88,10 +146,12 @@ def run_quasi_dta(
             backend=backend,
         )
         res = solver.execute_matrix(od_slice, zones, node_key_mode=node_key_mode)
-        x_slice = res["edge_flows"]
+        x_arc_slice = res["arc_flows"]
 
-        # Total demand presented to each road link = prior residual queue + new slice arrivals
-        demand_e = np.where(road_mask, queue_veh + x_slice, x_slice)
+        # Meter downstream arrivals by upstream bottleneck discharge (prevents downstream vehicle teleportation)
+        _metered_edge_arr, demand_e = _meter_downstream_arrivals(
+            g_work, x_arc_slice, queue_veh, cap_slice, road_mask,
+        )
         vc_slice = demand_e / cap_slice
         next_queue = np.where(road_mask, np.maximum(0.0, demand_e - cap_slice), 0.0)
         discharged = demand_e - next_queue
@@ -139,6 +199,8 @@ def run_quasi_dta(
     return {
         "ok": True,
         "mode": "time_sliced_quasi_dta",
+        "flow_conservation": "upstream_outflow_metered_point_queue",
+        "model_caveat": "Time-sliced point-queue quasi-DTA with upstream bottleneck metering (not full kinematic-wave LTM/CTM spillback)",
         "method": method,
         "periods": len(factors),
         "period_minutes": float(period_minutes),
@@ -151,6 +213,85 @@ def run_quasi_dta(
     }
 
 
+def _trace_select_link_aon(
+    graph: CSRGraph,
+    target_edges: set[int],
+    arc_costs: np.ndarray,
+    mat: np.ndarray,
+    z_indices: list[int | None],
+    active_origins: list[int],
+    *,
+    backend: str = "auto",
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Single-step AON load returning `(y_arcs, sel_od_mat, sel_bundle_edge_flow)`."""
+    n_z = mat.shape[0]
+    y_arcs = np.zeros(graph.n_arcs, dtype=np.float64)
+    sel_od = np.zeros((n_z, n_z), dtype=np.float64)
+    sel_bundle = np.zeros(graph.n_edges, dtype=np.float64)
+    if not active_origins or graph.n_arcs == 0:
+        return y_arcs, sel_od, sel_bundle
+
+    slot_costs, slot_best_arc = graph._slot_costs_and_arcs(arc_costs)
+    slot_costs_pos = np.maximum(slot_costs, 1e-12)
+    use_scipy = (backend == "scipy") or (backend == "auto" and _HAS_SCIPY)
+    n_rn = int(graph.n_route_nodes)
+    pair_to_slot = graph._pair_to_slot
+    slot_best_list = slot_best_arc.tolist()
+    arc_to_edge_list = graph.arc_to_edge.tolist()
+
+    if use_scipy:
+        csr = _csr_matrix((slot_costs_pos, graph.csr_indices, graph.csr_indptr), shape=(n_rn, n_rn), copy=False)
+        origin_routes = np.array([int(graph.origin_route_idx[z_indices[i]]) for i in active_origins], dtype=np.int32)
+        _, pred_mat = _scipy_dijkstra(csr, directed=True, indices=origin_routes, return_predecessors=True)
+        preds_by_oi = {oi: pred_mat[row_i].tolist() for row_i, oi in enumerate(active_origins)}
+    else:
+        slot_list = slot_costs_pos.tolist()
+        preds_by_oi = {
+            oi: graph._dijkstra_python(int(graph.origin_route_idx[z_indices[oi]]), slot_list)[1]
+            for oi in active_origins
+        }
+
+    for oi in active_origins:
+        src_route = int(graph.origin_route_idx[z_indices[oi]])
+        pred_list = preds_by_oi[oi]
+        for di in range(n_z):
+            if oi == di:
+                continue
+            trips = float(mat[oi, di])
+            if trips <= 1e-9 or z_indices[di] is None:
+                continue
+            cur = int(z_indices[di])
+            if pred_list[cur] < 0:
+                continue
+            path_arcs: list[int] = []
+            path_edges: list[int] = []
+            hit_target = False
+            guard = 0
+            while cur != src_route and cur >= 0 and guard <= n_rn:
+                pu = pred_list[cur]
+                if pu < 0:
+                    path_arcs = []
+                    break
+                slot = pair_to_slot[pu * n_rn + cur]
+                aidx = slot_best_list[slot]
+                eidx = arc_to_edge_list[aidx]
+                path_arcs.append(aidx)
+                path_edges.append(eidx)
+                if eidx in target_edges:
+                    hit_target = True
+                cur = pu
+                guard += 1
+            if cur == src_route and path_arcs:
+                for aidx in path_arcs:
+                    y_arcs[aidx] += trips
+                if hit_target:
+                    sel_od[oi, di] += trips
+                    for eidx in path_edges:
+                        if not graph.edge_is_connector[eidx]:
+                            sel_bundle[eidx] += trips
+    return y_arcs, sel_od, sel_bundle
+
+
 def select_link_analysis(
     graph: CSRGraph,
     target_link_ids: Sequence[str | int],
@@ -161,8 +302,18 @@ def select_link_analysis(
     backend: str = "auto",
     node_key_mode: str = "auto",
     top_n: int = 20,
+    mode: str = "ue_proportional",
+    method: str = "bfw",
+    max_iter: int = 80,
+    rel_gap_tol: float = 1e-3,
 ) -> dict[str, Any]:
-    """Trace OD pairs, origin/destination zones, and bundle flows traversing `target_link_ids`."""
+    """Trace OD pairs, origin/destination zones, and corridor bundles traversing `target_link_ids`.
+
+    - `mode="ue_proportional"` (default): accumulates selected OD proportions across Frank-Wolfe /
+      CFW / BFW equilibrium iterations using the exact step sizes `lam_k`, so total selected volume
+      matches exact UE link flow even on symmetric multi-path equilibria.
+    - `mode="aon"`: single-tree shortest-path attribution at the supplied `edge_flows` costs.
+    """
     wanted = {str(x) for x in target_link_ids}
     target_edges = {eidx for eidx, lid in enumerate(graph.edge_link_ids) if str(lid) in wanted}
     if not target_edges:
@@ -171,11 +322,6 @@ def select_link_analysis(
             "kind": "missing_link",
             "message": f"none of target_link_ids {sorted(wanted)} exist in graph",
         }
-
-    c_e = graph.bpr_edge_cost(np.asarray(edge_flows, dtype=np.float64)) if edge_flows is not None else graph.edge_t0
-    arc_costs = c_e[graph.arc_to_edge]
-    slot_costs, slot_best_arc = graph._slot_costs_and_arcs(arc_costs)
-    slot_costs_pos = np.maximum(slot_costs, 1e-12)
 
     k2i = graph.key_to_idx
 
@@ -191,68 +337,123 @@ def select_link_analysis(
     n_z = len(zones)
     z_indices = [_resolve_idx(z) for z in zones]
     active_origins = [i for i in range(n_z) if z_indices[i] is not None and float(np.sum(mat[i, :])) > 1e-9]
+    total_demand = float(np.sum(mat))
 
-    use_scipy = (backend == "scipy") or (backend == "auto" and _HAS_SCIPY)
-    n_rn = int(graph.n_route_nodes)
-    pair_to_slot = graph._pair_to_slot
-    slot_best_list = slot_best_arc.tolist()
-    arc_to_edge_list = graph.arc_to_edge.tolist()
+    eff_mode = str(mode or "ue_proportional").strip().lower()
+    iterations_used = 1
+    rel_gap = 0.0
 
-    if use_scipy and active_origins:
-        csr = _csr_matrix((slot_costs_pos, graph.csr_indices, graph.csr_indptr), shape=(n_rn, n_rn), copy=False)
-        origin_routes = np.array([int(graph.origin_route_idx[z_indices[i]]) for i in active_origins], dtype=np.int32)
-        _, pred_mat = _scipy_dijkstra(csr, directed=True, indices=origin_routes, return_predecessors=True)
-        preds_by_oi = {oi: pred_mat[row_i].tolist() for row_i, oi in enumerate(active_origins)}
+    if eff_mode == "aon":
+        c_e = graph.bpr_edge_cost(np.asarray(edge_flows, dtype=np.float64)) if edge_flows is not None else graph.edge_t0
+        arc_costs = c_e[graph.arc_to_edge]
+        _y, sel_od, sel_bundle = _trace_select_link_aon(
+            graph, target_edges, arc_costs, mat, z_indices, active_origins, backend=backend,
+        )
     else:
-        slot_list = slot_costs_pos.tolist()
-        preds_by_oi = {
-            oi: graph._dijkstra_python(int(graph.origin_route_idx[z_indices[oi]]), slot_list)[1]
-            for oi in active_origins
-        }
+        eff_mode = "ue_proportional"
+        m = str(method or "bfw").strip().lower()
+        if m == "ue":
+            m = "bfw"
+        t0_arc = graph.bpr_t0 if graph.directional_bpr else graph.edge_t0[graph.arc_to_edge]
+        x, sel_od, sel_bundle = _trace_select_link_aon(
+            graph, target_edges, t0_arc, mat, z_indices, active_origins, backend=backend,
+        )
+        s_prev1 = None
+        s_prev2 = None
+        od_prev1 = None
+        od_prev2 = None
+        b_prev1 = None
+        b_prev2 = None
+
+        for it in range(1, max(1, int(max_iter)) + 1):
+            iterations_used = it
+            x_u = graph.arc_to_bpr_sum(x)
+            c_u = graph.bpr_unit_cost(x_u)
+            c_arc = c_u if graph.directional_bpr else c_u[graph.arc_to_edge]
+
+            y, y_od, y_bundle = _trace_select_link_aon(
+                graph, target_edges, c_arc, mat, z_indices, active_origins, backend=backend,
+            )
+            tstt = float(np.dot(c_arc, x))
+            sptt = float(np.dot(c_arc, y))
+            rel_gap = abs(tstt - sptt) / max(tstt, 1e-9)
+            if rel_gap <= rel_gap_tol:
+                break
+
+            if m == "msa":
+                lam = 1.0 / (it + 1.0)
+                x = x + lam * (y - x)
+                sel_od = (1.0 - lam) * sel_od + lam * y_od
+                sel_bundle = (1.0 - lam) * sel_bundle + lam * y_bundle
+                continue
+
+            s_target, od_target, b_target = y, y_od, y_bundle
+            used_mode = "fw"
+            if m in ("cfw", "bfw") and s_prev1 is not None and it >= 2:
+                h_u = graph.bpr_unit_deriv(x_u)
+                d_fw_u = graph.arc_to_bpr_sum(y - x)
+                u1_u = graph.arc_to_bpr_sum(s_prev1 - x)
+                if m == "bfw" and s_prev2 is not None and it >= 3:
+                    u2_u = graph.arc_to_bpr_sum(s_prev2 - x)
+                    g11 = float(np.sum(h_u * u1_u * u1_u))
+                    g12 = float(np.sum(h_u * u1_u * u2_u))
+                    g22 = float(np.sum(h_u * u2_u * u2_u))
+                    r1 = -float(np.sum(h_u * u1_u * d_fw_u))
+                    r2 = -float(np.sum(h_u * u2_u * d_fw_u))
+                    det = g11 * g22 - g12 * g12
+                    if det > 1e-18 and g11 > 1e-18 and g22 > 1e-18:
+                        gam1 = (r1 * g22 - r2 * g12) / det
+                        gam2 = (g11 * r2 - g12 * r1) / det
+                        if gam1 >= 0.0 and gam2 >= 0.0 and (gam1 + gam2) < 1e4:
+                            denom = 1.0 + gam1 + gam2
+                            b0, b1, b2 = 1.0 / denom, gam1 / denom, gam2 / denom
+                            if b0 >= 1e-3:
+                                cand = b0 * y + b1 * s_prev1 + b2 * s_prev2
+                                if float(np.dot(c_arc, cand - x)) < -1e-9:
+                                    s_target = cand
+                                    od_target = b0 * y_od + b1 * od_prev1 + b2 * od_prev2
+                                    b_target = b0 * y_bundle + b1 * b_prev1 + b2 * b_prev2
+                                    used_mode = "bfw"
+                if used_mode == "fw":
+                    den = float(np.sum(h_u * u1_u * (d_fw_u - u1_u)))
+                    if abs(den) > 1e-15:
+                        mu = float(np.sum(h_u * u1_u * d_fw_u)) / den
+                        if 0.0 < mu < 0.999:
+                            cand = mu * s_prev1 + (1.0 - mu) * y
+                            if float(np.dot(c_arc, cand - x)) < -1e-9:
+                                s_target = cand
+                                od_target = mu * od_prev1 + (1.0 - mu) * y_od
+                                b_target = mu * b_prev1 + (1.0 - mu) * y_bundle
+                                used_mode = "cfw"
+
+            d_u = graph.arc_to_bpr_sum(s_target - x)
+            lam = _exact_bisection_line_search(graph, x_u, d_u)
+            if lam >= 0.999 or lam <= 1e-12:
+                s_prev2 = s_prev1 = None
+                od_prev2 = od_prev1 = None
+                b_prev2 = b_prev1 = None
+            else:
+                if s_prev1 is not None:
+                    s_prev2 = (1.0 - lam) * s_prev1 + lam * s_target
+                    od_prev2 = (1.0 - lam) * od_prev1 + lam * od_target
+                    b_prev2 = (1.0 - lam) * b_prev1 + lam * b_target
+                s_prev1, od_prev1, b_prev1 = s_target, od_target, b_target
+
+            x = x + lam * (s_target - x)
+            sel_od = (1.0 - lam) * sel_od + lam * od_target
+            sel_bundle = (1.0 - lam) * sel_bundle + lam * b_target
 
     selected_pairs: list[dict[str, Any]] = []
     origin_contrib: dict[Any, float] = {}
     dest_contrib: dict[Any, float] = {}
-    bundle_edge_flow: dict[int, float] = {}
-    total_selected = 0.0
-    total_demand = float(np.sum(mat))
-
-    for oi in active_origins:
-        src_route = int(graph.origin_route_idx[z_indices[oi]])
-        pred_list = preds_by_oi[oi]
-        for di in range(n_z):
-            if oi == di:
-                continue
-            trips = float(mat[oi, di])
-            if trips <= 1e-9 or z_indices[di] is None:
-                continue
-            cur = int(z_indices[di])
-            if pred_list[cur] < 0:
-                continue
-            path_edges: list[int] = []
-            hit_target = False
-            guard = 0
-            while cur != src_route and cur >= 0 and guard <= n_rn:
-                pu = pred_list[cur]
-                if pu < 0:
-                    path_edges = []
-                    break
-                slot = pair_to_slot[pu * n_rn + cur]
-                eidx = arc_to_edge_list[slot_best_list[slot]]
-                path_edges.append(eidx)
-                if eidx in target_edges:
-                    hit_target = True
-                cur = pu
-                guard += 1
-            if cur == src_route and hit_target:
-                oz, dz = zones[oi], zones[di]
-                total_selected += trips
-                origin_contrib[oz] = origin_contrib.get(oz, 0.0) + trips
-                dest_contrib[dz] = dest_contrib.get(dz, 0.0) + trips
-                selected_pairs.append({"from_zone": oz, "to_zone": dz, "trips": round(trips, 2)})
-                for eidx in path_edges:
-                    if not graph.edge_is_connector[eidx]:
-                        bundle_edge_flow[eidx] = bundle_edge_flow.get(eidx, 0.0) + trips
+    total_selected = float(np.sum(sel_od))
+    nz_r, nz_c = np.nonzero(sel_od > 1e-6)
+    for oi, di in zip(nz_r.tolist(), nz_c.tolist()):
+        trips = float(sel_od[oi, di])
+        oz, dz = zones[oi], zones[di]
+        origin_contrib[oz] = origin_contrib.get(oz, 0.0) + trips
+        dest_contrib[dz] = dest_contrib.get(dz, 0.0) + trips
+        selected_pairs.append({"from_zone": oz, "to_zone": dz, "trips": round(trips, 2)})
 
     selected_pairs.sort(key=lambda item: -item["trips"])
     for item in selected_pairs:
@@ -269,12 +470,16 @@ def select_link_analysis(
         key=lambda x: -x["trips"],
     )[:top_n]
     corridor_links = sorted(
-        [{"link_id": graph.edge_link_ids[eidx], "bundle_flow": round(v, 2)} for eidx, v in bundle_edge_flow.items()],
+        [{"link_id": graph.edge_link_ids[eidx], "bundle_flow": round(float(sel_bundle[eidx]), 2)}
+         for eidx in range(graph.n_edges) if sel_bundle[eidx] > 1e-6],
         key=lambda x: -x["bundle_flow"],
     )[:top_n]
 
     return {
         "ok": True,
+        "mode": eff_mode,
+        "iterations": iterations_used,
+        "relative_gap": round(float(rel_gap), 6),
         "target_link_ids": sorted(wanted),
         "total_selected_trips": round(total_selected, 2),
         "share_of_total_demand_pct": round(100.0 * total_selected / max(total_demand, 1e-9), 2),

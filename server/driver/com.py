@@ -300,64 +300,98 @@ class COMStaExecutor:
     """Dedicated Single-Threaded Apartment (STA) worker serializing all TransCAD COM calls.
 
     Keeps the MCP stdio main thread responsive even when TransCAD blocks on modal dialogs or
-    large map redraws, and enforces COM apartment affinity across callers and async jobs.
+    large map redraws, enforces COM apartment affinity, and automatically abandons a wedged
+    worker thread on timeout so subsequent calls never suffer permanent head-of-line deadlock.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, on_abandon: Callable[[], None] | None = None) -> None:
         self._lock = threading.Lock()
         self._queue: queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future] | None] = queue.Queue()
         self._thread: threading.Thread | None = None
         self._thread_ident: int | None = None
+        self._on_abandon = on_abandon
+        self.abandoned_workers = 0
 
-    def _ensure_started(self) -> None:
-        if self._thread is not None and self._thread.is_alive():
-            return
+    def _spawn_worker_locked(self) -> queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future] | None]:
+        q: queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future] | None] = queue.Queue()
+        self._queue = q
+        self._thread_ident = None
+        started = threading.Event()
+
+        def _loop() -> None:
+            tid = threading.get_ident()
+            with self._lock:
+                if self._queue is q:
+                    self._thread_ident = tid
+            started.set()
+            if pythoncom is not None:
+                pythoncom.CoInitialize()
+            try:
+                while True:
+                    item = q.get()
+                    if item is None:
+                        break
+                    fn, fut = item
+                    if fut.set_running_or_notify_cancel():
+                        try:
+                            fut.set_result(fn())
+                        except BaseException as exc:
+                            fut.set_exception(exc)
+            finally:
+                if pythoncom is not None:
+                    try:
+                        pythoncom.CoUninitialize()
+                    except Exception:
+                        pass
+
+        t = threading.Thread(target=_loop, daemon=True, name=f"transcad-com-sta-{self.abandoned_workers}")
+        t.start()
+        self._thread = t
+        started.wait(timeout=2.0)
+        return q
+
+    def _ensure_started(self) -> queue.Queue[tuple[Callable[[], Any], concurrent.futures.Future] | None]:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
-                return
-            t = threading.Thread(target=self._loop, daemon=True, name="transcad-com-sta")
-            t.start()
-            self._thread = t
+                return self._queue
+            return self._spawn_worker_locked()
 
-    def _loop(self) -> None:
-        self._thread_ident = threading.get_ident()
-        if pythoncom is not None:
-            pythoncom.CoInitialize()
-        try:
-            while True:
-                item = self._queue.get()
-                if item is None:
-                    break
-                fn, fut = item
-                if fut.set_running_or_notify_cancel():
-                    try:
-                        fut.set_result(fn())
-                    except BaseException as exc:
-                        fut.set_exception(exc)
-        finally:
-            if pythoncom is not None:
-                try:
-                    pythoncom.CoUninitialize()
-                except Exception:
-                    pass
+    def _abandon_if_current(self, stuck_queue: queue.Queue) -> None:
+        cb = None
+        with self._lock:
+            if self._queue is stuck_queue:
+                self.abandoned_workers += 1
+                self._thread = None
+                self._thread_ident = None
+                self._queue = queue.Queue()
+                cb = self._on_abandon
+        if cb is not None:
+            try:
+                cb()
+            except Exception:
+                pass
 
     @property
     def active(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        with self._lock:
+            return self._thread is not None and self._thread.is_alive()
 
     def submit(self, fn: Callable[[], Any], *, timeout: float = 120.0) -> Any:
-        # Re-entrant direct execution if already on the STA thread
+        # Re-entrant direct execution if already on the active STA thread
         if self._thread_ident is not None and threading.get_ident() == self._thread_ident:
             return fn()
-        self._ensure_started()
+        q = self._ensure_started()
         fut: concurrent.futures.Future = concurrent.futures.Future()
-        self._queue.put((fn, fut))
+        q.put((fn, fut))
         try:
             return fut.result(timeout=timeout)
         except concurrent.futures.TimeoutError:
+            fut.cancel()
+            # Detach the wedged worker so the next call gets a fresh STA apartment instead of head-of-line deadlock
+            self._abandon_if_current(q)
             raise GisdkError(
                 "com_sta",
-                f"TransCAD COM call timed out after {timeout:.0f}s (check tc_dialogs or TransCAD modal box)",
+                f"TransCAD COM call timed out after {timeout:.1f}s (STA worker recycled; check tc_dialogs or TransCAD modal box)",
                 kind_override="engine_error",
             ) from None
 
@@ -368,11 +402,12 @@ class Driver:
     PROG_IDS = ("TransCAD.AutomationServer", "TransCAD.AutomationServer2")
 
     def __init__(self, *, watchdog_starter: Callable[[], None] | None = None, use_sta_thread: bool | None = None) -> None:
+        self._state_lock = threading.RLock()
         self._app = None
         self._prog_id = None
         self._connected_at = None
         self._watchdog_starter = watchdog_starter
-        self._sta = COMStaExecutor()
+        self._sta = COMStaExecutor(on_abandon=self.reset)
         if use_sta_thread is None:
             use_sta_thread = (os.environ.get("TRANSCAD_COM_STA_THREAD") or "1").strip().lower() not in ("0", "false", "no")
         self._use_sta = bool(use_sta_thread)
@@ -418,10 +453,11 @@ class Driver:
         return self._use_sta and self._sta.active
 
     def reset(self) -> None:
-        self._app = None
-        self._prog_id = None
-        self._connected_at = None
-        self.maps = []
+        with self._state_lock:
+            self._app = None
+            self._prog_id = None
+            self._connected_at = None
+            self.maps = []
 
     def call(self, function: str, *args: Any) -> Any:
         def _do() -> Any:

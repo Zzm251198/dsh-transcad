@@ -4,7 +4,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-VERSION = "0.31.0"
+VERSION = "0.31.1"
 SERVER_NAME = "dsh-transcad"  # keep ASCII; reported in initialize
 
 REPO_ROOT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
@@ -34,8 +34,8 @@ def strict_workdir_enabled() -> bool:
 
 def _is_within(path: str, root: str) -> bool:
     try:
-        path_l = os.path.normcase(os.path.abspath(path))
-        root_l = os.path.normcase(os.path.abspath(root))
+        path_l = os.path.normcase(os.path.realpath(os.path.abspath(path)))
+        root_l = os.path.normcase(os.path.realpath(os.path.abspath(root)))
         return os.path.commonpath([path_l, root_l]) == root_l
     except (ValueError, OSError):
         return False

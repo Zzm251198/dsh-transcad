@@ -126,77 +126,157 @@ def infer_missing_attributes(
     return out, filled
 
 
+def _point_to_seg_projection(
+    p: tuple[float, float],
+    a: tuple[float, float],
+    b: tuple[float, float],
+) -> tuple[float, float, float]:
+    """Return `(t, proj_x, proj_y)` of point `p` projected onto segment `ab`."""
+    ax, ay = a
+    bx, by = b
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    if denom < 1e-24:
+        return (0.0, ax, ay)
+    t = ((p[0] - ax) * dx + (p[1] - ay) * dy) / denom
+    return (t, ax + t * dx, ay + t * dy)
+
+
+def _coord_key(x: float, y: float, is_planar: bool) -> tuple[float, float]:
+    nd = 2 if is_planar else 6
+    return (round(float(x), nd), round(float(y), nd))
+
+
 def split_planar_intersections(
     bundle: NetworkBundle,
     *,
     protect_grade_separated: bool = True,
+    t_junction_tol_m: float = 1.0,
 ) -> tuple[NetworkBundle, dict[str, int]]:
-    """Split crossing planar links at their geometric intersections while protecting bridges/tunnels."""
+    """Split crossing X-intersections and T-junctions using a spatial grid while protecting bridges/tunnels."""
     out = copy.deepcopy(bundle)
     n_links = len(out.links)
     if n_links < 2:
-        return out, {"intersections_created": 0, "protected_crossings": 0}
+        return out, {"intersections_created": 0, "t_junctions_created": 0, "protected_crossings": 0}
 
-    # Precompute link bounding boxes & z-levels
+    is_planar = any(abs(n.x) > 180.0 or abs(n.y) > 90.0 for n in out.nodes.values())
+
+    # Precompute link bounding boxes, z-levels, and spatial hash grid for O(N) candidate pair discovery
     bboxes: list[tuple[float, float, float, float]] = []
     z_levels: list[int] = []
+    xs_all: list[float] = []
+    ys_all: list[float] = []
     for lk in out.links:
         xs = [p[0] for p in lk.points]
         ys = [p[1] for p in lk.points]
         bboxes.append((min(xs), min(ys), max(xs), max(ys)))
+        xs_all.extend(xs)
+        ys_all.extend(ys)
         z_levels.append(_link_z_level(lk))
 
-    # Map link_idx -> list of (seg_idx, t_on_seg, ix, iy)
-    splits: dict[int, list[tuple[int, float, float, float]]] = {}
+    pad = float(t_junction_tol_m) if is_planar else max(float(t_junction_tol_m) / 111000.0 * 2.0, 1e-5)
+    span_x = max(max(xs_all) - min(xs_all), 1e-6)
+    span_y = max(max(ys_all) - min(ys_all), 1e-6)
+    grid_n = max(4, min(64, int(math.sqrt(n_links)) + 1))
+    cell_x = max(span_x / grid_n, pad * 4.0)
+    cell_y = max(span_y / grid_n, pad * 4.0)
+
+    buckets: dict[tuple[int, int], list[int]] = {}
+    for idx, (x0, y0, x1, y1) in enumerate(bboxes):
+        gx0 = int(math.floor((x0 - pad) / cell_x))
+        gx1 = int(math.floor((x1 + pad) / cell_x))
+        gy0 = int(math.floor((y0 - pad) / cell_y))
+        gy1 = int(math.floor((y1 + pad) / cell_y))
+        for gx in range(gx0, gx1 + 1):
+            for gy in range(gy0, gy1 + 1):
+                buckets.setdefault((gx, gy), []).append(idx)
+
+    candidate_pairs: set[tuple[int, int]] = set()
+    for idxs in buckets.values():
+        m = len(idxs)
+        if m < 2:
+            continue
+        for a_i in range(m):
+            i = idxs[a_i]
+            for b_i in range(a_i + 1, m):
+                j = idxs[b_i]
+                pair = (i, j) if i < j else (j, i)
+                candidate_pairs.add(pair)
+
+    # Map link_idx -> list of (seg_idx, t_on_seg, ix, iy, forced_node_id_or_None)
+    splits: dict[int, list[tuple[int, float, float, float, int | None]]] = {}
     protected = 0
     inter_coords: list[tuple[float, float]] = []
+    t_junc_coords: list[tuple[float, float]] = []
 
-    for i in range(n_links):
-        bi = bboxes[i]
+    for i, j in sorted(candidate_pairs):
+        bi, bj = bboxes[i], bboxes[j]
+        if bi[2] + pad < bj[0] or bj[2] + pad < bi[0] or bi[3] + pad < bj[1] or bj[3] + pad < bi[1]:
+            continue
         pts_i = out.links[i].points
-        for j in range(i + 1, n_links):
-            bj = bboxes[j]
-            if bi[2] < bj[0] or bj[2] < bi[0] or bi[3] < bj[1] or bj[3] < bi[1]:
-                continue
-            if protect_grade_separated and z_levels[i] != z_levels[j]:
-                # Count as protected grade-separated crossing if segments actually cross
-                crossed = False
-                pts_j = out.links[j].points
-                for si in range(len(pts_i) - 1):
-                    for sj in range(len(pts_j) - 1):
-                        if _seg_intersection_2d(tuple(pts_i[si]), tuple(pts_i[si + 1]), tuple(pts_j[sj]), tuple(pts_j[sj + 1])):
-                            crossed = True
-                            break
-                    if crossed:
+        pts_j = out.links[j].points
+        if protect_grade_separated and z_levels[i] != z_levels[j]:
+            crossed = False
+            for si in range(len(pts_i) - 1):
+                for sj in range(len(pts_j) - 1):
+                    if _seg_intersection_2d(tuple(pts_i[si]), tuple(pts_i[si + 1]), tuple(pts_j[sj]), tuple(pts_j[sj + 1])):
+                        crossed = True
                         break
                 if crossed:
-                    protected += 1
-                continue
+                    break
+            if crossed:
+                protected += 1
+            continue
 
-            pts_j = out.links[j].points
-            for si in range(len(pts_i) - 1):
-                a, b = (pts_i[si][0], pts_i[si][1]), (pts_i[si + 1][0], pts_i[si + 1][1])
-                for sj in range(len(pts_j) - 1):
-                    c, d = (pts_j[sj][0], pts_j[sj][1]), (pts_j[sj + 1][0], pts_j[sj + 1][1])
-                    hit = _seg_intersection_2d(a, b, c, d)
-                    if hit is not None:
-                        ix, iy, t_i, t_j = hit
-                        splits.setdefault(i, []).append((si, t_i, ix, iy))
-                        splits.setdefault(j, []).append((sj, t_j, ix, iy))
-                        inter_coords.append((ix, iy))
+        # 1. Proper interior-to-interior X-crossings
+        for si in range(len(pts_i) - 1):
+            a, b = (pts_i[si][0], pts_i[si][1]), (pts_i[si + 1][0], pts_i[si + 1][1])
+            for sj in range(len(pts_j) - 1):
+                c, d = (pts_j[sj][0], pts_j[sj][1]), (pts_j[sj + 1][0], pts_j[sj + 1][1])
+                hit = _seg_intersection_2d(a, b, c, d)
+                if hit is not None:
+                    ix, iy, t_i, t_j = hit
+                    splits.setdefault(i, []).append((si, t_i, ix, iy, None))
+                    splits.setdefault(j, []).append((sj, t_j, ix, iy, None))
+                    inter_coords.append((ix, iy))
+
+        # 2. T-junctions: an endpoint of one link lies on the interior of a segment of the other link
+        if t_junction_tol_m > 0.0:
+            lk_i, lk_j = out.links[i], out.links[j]
+            if not ({lk_i.a_node, lk_i.b_node} & {lk_j.a_node, lk_j.b_node}):
+                for host_idx, host_lk, host_pts, stem_lk, stem_pts in (
+                    (i, lk_i, pts_i, lk_j, pts_j),
+                    (j, lk_j, pts_j, lk_i, pts_i),
+                ):
+                    for end_nid, end_pt in ((stem_lk.a_node, stem_pts[0]), (stem_lk.b_node, stem_pts[-1])):
+                        if end_nid in (host_lk.a_node, host_lk.b_node):
+                            continue
+                        px, py = float(end_pt[0]), float(end_pt[1])
+                        for sh in range(len(host_pts) - 1):
+                            a = (float(host_pts[sh][0]), float(host_pts[sh][1]))
+                            b = (float(host_pts[sh + 1][0]), float(host_pts[sh + 1][1]))
+                            t_proj, qx, qy = _point_to_seg_projection((px, py), a, b)
+                            if 1e-6 < t_proj < 1.0 - 1e-6:
+                                if _haversine_m((px, py), (qx, qy)) <= float(t_junction_tol_m):
+                                    splits.setdefault(host_idx, []).append((sh, t_proj, px, py, end_nid))
+                                    t_junc_coords.append((px, py))
+                                    inter_coords.append((px, py))
+                                    break
 
     if not splits:
-        return out, {"intersections_created": 0, "protected_crossings": protected}
+        return out, {"intersections_created": 0, "t_junctions_created": 0, "protected_crossings": protected}
 
     # Assign node IDs for new intersection coordinates
     next_nid = (max(out.nodes.keys()) + 1) if out.nodes else 1
     coord_node: dict[tuple[float, float], int] = {
-        (round(n.x, 6), round(n.y, 6)): nid for nid, n in out.nodes.items()
+        _coord_key(n.x, n.y, is_planar): nid for nid, n in out.nodes.items()
     }
 
-    def _get_or_make_node(x: float, y: float) -> int:
+    def _get_or_make_node(x: float, y: float, forced_nid: int | None = None) -> int:
         nonlocal next_nid
-        k = (round(x, 6), round(y, 6))
+        if forced_nid is not None and forced_nid in out.nodes:
+            return forced_nid
+        k = _coord_key(x, y, is_planar)
         if k not in coord_node:
             nid = next_nid
             next_nid += 1
@@ -210,9 +290,9 @@ def split_planar_intersections(
             new_links.append(lk)
             continue
         pts = lk.points
-        seg_hits: dict[int, list[tuple[float, float, float]]] = {}
-        for si, t_val, ix, iy in splits[idx]:
-            seg_hits.setdefault(si, []).append((t_val, ix, iy))
+        seg_hits: dict[int, list[tuple[float, float, float, int | None]]] = {}
+        for si, t_val, ix, iy, fnid in splits[idx]:
+            seg_hits.setdefault(si, []).append((t_val, ix, iy, fnid))
 
         # Walk original polyline and emit sub-links between consecutive cut points
         pieces: list[tuple[int, int, list[list[float]]]] = []
@@ -220,8 +300,8 @@ def split_planar_intersections(
         cur_pts: list[list[float]] = [list(pts[0])]
         for si in range(len(pts) - 1):
             hits_here = sorted(seg_hits.get(si, []), key=lambda h: h[0])
-            for _t, ix, iy in hits_here:
-                cut_nid = _get_or_make_node(ix, iy)
+            for _t, ix, iy, fnid in hits_here:
+                cut_nid = _get_or_make_node(ix, iy, forced_nid=fnid)
                 cur_pts.append([ix, iy])
                 if cut_nid != cur_u:
                     pieces.append((cur_u, cut_nid, cur_pts))
@@ -256,7 +336,8 @@ def split_planar_intersections(
     out.links = new_links
     out.explicit_topology = True
     return out, {
-        "intersections_created": len({(round(x, 6), round(y, 6)) for x, y in inter_coords}),
+        "intersections_created": len({_coord_key(x, y, is_planar) for x, y in inter_coords}),
+        "t_junctions_created": len({_coord_key(x, y, is_planar) for x, y in t_junc_coords}),
         "protected_crossings": protected,
     }
 
@@ -305,11 +386,15 @@ def consolidate_complex_intersections(
     bundle: NetworkBundle,
     *,
     radius_m: float = 25.0,
+    max_diameter_factor: float = 1.5,
 ) -> tuple[NetworkBundle, dict[str, int]]:
-    """Merge tightly clustered intersection nodes within `radius_m` (e.g. dual-carriageway micro-diamonds).
+    """Merge tightly clustered intersection nodes within `radius_m` with bounded diameter & grade protection.
 
-    Uses single-linkage connected components over nodes separated by <= `radius_m` (skipping
-    centroid/external/non-thru nodes so TAZ portals remain intact). Drops collapsed self-loops.
+    Protections against red-team topology corruption:
+    1. Latitude-adjusted longitude grid (`cos(lat)`) + automatic planar-meter support (never misses high-lat pairs).
+    2. Complete-linkage bounded cluster diameter (`<= radius_m * max_diameter_factor`) preventing single-linkage
+       transitive collapse of dense corridors.
+    3. Never welds Expressway nodes to non-Expressway nodes or merges nodes on different `z_level`s (bridges/tunnels).
     """
     out = copy.deepcopy(bundle)
     if radius_m <= 0.0 or len(out.nodes) < 2:
@@ -319,30 +404,45 @@ def consolidate_complex_intersections(
         nid for nid, n in sorted(out.nodes.items())
         if n.is_thru and not n.is_centroid and not n.is_external
     ]
-    parent: dict[int, int] = {nid: nid for nid in eligible}
+    if len(eligible) < 2:
+        return out, {"clusters_merged": 0, "nodes_removed": 0, "micro_links_dropped": 0}
 
-    def _find(x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+    # Build per-node road-class & z-level guards so expressways and grade-separated bridges are never welded
+    node_has_exp: dict[int, bool] = {}
+    node_zset: dict[int, set[int]] = {}
+    for lk in out.links:
+        z_lv = _link_z_level(lk)
+        is_exp = lk.road_class == RoadClass.EXPRESSWAY
+        for nid in (lk.a_node, lk.b_node):
+            if is_exp:
+                node_has_exp[nid] = True
+            node_zset.setdefault(nid, set()).add(z_lv)
 
-    def _union(a: int, b: int) -> None:
-        ra, rb = _find(a), _find(b)
-        if ra != rb:
-            if ra < rb:
-                parent[rb] = ra
-            else:
-                parent[ra] = rb
+    def _compatible(u: int, v: int) -> bool:
+        if node_has_exp.get(u, False) != node_has_exp.get(v, False):
+            return False
+        zu = node_zset.get(u) or {0}
+        zv = node_zset.get(v) or {0}
+        return zu == zv
 
-    # Spatial grid hashing for O(N) pair discovery
-    cell_deg = max(radius_m / 111000.0, 1e-6)
+    is_planar = any(abs(out.nodes[nid].x) > 180.0 or abs(out.nodes[nid].y) > 90.0 for nid in eligible)
+    if is_planar:
+        cell_x = max(float(radius_m), 1.0)
+        cell_y = max(float(radius_m), 1.0)
+    else:
+        mid_lat = sum(out.nodes[nid].y for nid in eligible) / len(eligible)
+        cos_lat = max(math.cos(math.radians(mid_lat)), 0.08)
+        cell_y = max(float(radius_m) / 110574.0, 1e-6)
+        cell_x = max(float(radius_m) / (111320.0 * cos_lat), 1e-6)
+
     grid: dict[tuple[int, int], list[int]] = {}
     for nid in eligible:
         n = out.nodes[nid]
-        gx, gy = int(math.floor(n.x / cell_deg)), int(math.floor(n.y / cell_deg))
+        gx, gy = int(math.floor(n.x / cell_x)), int(math.floor(n.y / cell_y))
         grid.setdefault((gx, gy), []).append(nid)
 
+    # Collect compatible close pairs sorted by distance ascending
+    pairs: list[tuple[float, int, int]] = []
     for (gx, gy), bucket in grid.items():
         neighbors = []
         for dx in (-1, 0, 1):
@@ -351,15 +451,41 @@ def consolidate_complex_intersections(
         for u in bucket:
             nu = out.nodes[u]
             for v in neighbors:
-                if v <= u:
+                if v <= u or not _compatible(u, v):
                     continue
                 nv = out.nodes[v]
-                if _haversine_m((nu.x, nu.y), (nv.x, nv.y)) <= radius_m:
-                    _union(u, v)
+                d = _haversine_m((nu.x, nu.y), (nv.x, nv.y))
+                if d <= radius_m:
+                    pairs.append((d, u, v))
+    pairs.sort(key=lambda item: item[0])
 
-    clusters: dict[int, list[int]] = {}
-    for nid in eligible:
-        clusters.setdefault(_find(nid), []).append(nid)
+    # Complete-linkage bounded-diameter clustering (prevents transitive corridor collapse)
+    max_diam = max(float(radius_m), float(radius_m) * float(max_diameter_factor))
+    cluster_of: dict[int, int] = {nid: nid for nid in eligible}
+    clusters: dict[int, list[int]] = {nid: [nid] for nid in eligible}
+
+    for _d, u, v in pairs:
+        cu, cv = cluster_of[u], cluster_of[v]
+        if cu == cv:
+            continue
+        mu, mv = clusters[cu], clusters[cv]
+        # Verify complete-linkage diameter constraint before merging
+        can_merge = True
+        for a in mu:
+            na = out.nodes[a]
+            for b in mv:
+                nb = out.nodes[b]
+                if not _compatible(a, b) or _haversine_m((na.x, na.y), (nb.x, nb.y)) > max_diam:
+                    can_merge = False
+                    break
+            if not can_merge:
+                break
+        if can_merge:
+            keep, drop = (cu, cv) if cu < cv else (cv, cu)
+            for m in clusters[drop]:
+                cluster_of[m] = keep
+                clusters[keep].append(m)
+            del clusters[drop]
 
     remap: dict[int, int] = {}
     merged_clusters = 0

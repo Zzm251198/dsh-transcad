@@ -89,6 +89,8 @@ def tool_status(args: dict[str, Any]) -> dict[str, Any]:
         }
         out["connected"] = True
         out["prog_id"] = DRIVER._prog_id
+        out["com_sta_active"] = DRIVER.sta_active
+        out["calls"] = DRIVER.calls
     except GisdkError as exc:
         err = exc.as_dict()
         err["uac_hint"] = (

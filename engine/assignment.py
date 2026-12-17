@@ -61,26 +61,26 @@ def _prepare_origin_groups(
 
 def _exact_bisection_line_search(
     graph: CSRGraph,
-    x_e: np.ndarray,
-    d_e: np.ndarray,
+    x_u: np.ndarray,
+    d_u: np.ndarray,
     *,
     steps: int = 22,
 ) -> float:
-    """Solve min_{lam in [0,1]} Beckmann(x_e + lam * d_e) via monotone derivative bisection."""
+    """Solve min_{lam in [0,1]} Beckmann(x_u + lam * d_u) via monotone derivative bisection."""
     # Check boundary derivatives first (avoids unnecessary iterations on step 1 or pure descent)
-    c0 = graph.bpr_edge_cost(x_e)
-    g0 = float(np.dot(c0, d_e))
+    c0 = graph.bpr_unit_cost(x_u)
+    g0 = float(np.dot(c0, d_u))
     if g0 >= -1e-12:
         return 0.0
-    c1 = graph.bpr_edge_cost(x_e + d_e)
-    g1 = float(np.dot(c1, d_e))
+    c1 = graph.bpr_unit_cost(x_u + d_u)
+    g1 = float(np.dot(c1, d_u))
     if g1 <= 0.0:
         return 1.0
 
     lo, hi = 0.0, 1.0
     for _ in range(steps):
         mid = 0.5 * (lo + hi)
-        gm = float(np.dot(graph.bpr_edge_cost(x_e + mid * d_e), d_e))
+        gm = float(np.dot(graph.bpr_unit_cost(x_u + mid * d_u), d_u))
         if gm < 0.0:
             lo = mid
         else:
@@ -160,9 +160,9 @@ class TrafficAssignment:
 
         for it in range(1, self.max_iter + 1):
             iters = it
-            x_e = g.arc_to_edge_sum(x)
-            c_e = g.bpr_edge_cost(x_e)
-            c_arc = c_e[g.arc_to_edge]
+            x_u = g.arc_to_bpr_sum(x)
+            c_u = g.bpr_unit_cost(x_u)
+            c_arc = c_u if g.directional_bpr else c_u[g.arc_to_edge]
 
             y, hits, disc, backend_used = g.aon_load(c_arc, origin_groups, backend=self.backend)
             tstt = float(np.dot(c_arc, x))
@@ -181,18 +181,18 @@ class TrafficAssignment:
             used_mode = "fw"
 
             if self.method in ("cfw", "bfw") and s_prev1 is not None and it >= 2:
-                h_e = g.bpr_edge_deriv(x_e)
-                d_fw_e = g.arc_to_edge_sum(y - x)
-                u1_e = g.arc_to_edge_sum(s_prev1 - x)
+                h_u = g.bpr_unit_deriv(x_u)
+                d_fw_u = g.arc_to_bpr_sum(y - x)
+                u1_u = g.arc_to_bpr_sum(s_prev1 - x)
 
                 # Try Bi-conjugate (2x2 H-orthogonal Gram system) when two prior targets exist
                 if self.method == "bfw" and s_prev2 is not None and it >= 3:
-                    u2_e = g.arc_to_edge_sum(s_prev2 - x)
-                    g11 = float(np.sum(h_e * u1_e * u1_e))
-                    g12 = float(np.sum(h_e * u1_e * u2_e))
-                    g22 = float(np.sum(h_e * u2_e * u2_e))
-                    r1 = -float(np.sum(h_e * u1_e * d_fw_e))
-                    r2 = -float(np.sum(h_e * u2_e * d_fw_e))
+                    u2_u = g.arc_to_bpr_sum(s_prev2 - x)
+                    g11 = float(np.sum(h_u * u1_u * u1_u))
+                    g12 = float(np.sum(h_u * u1_u * u2_u))
+                    g22 = float(np.sum(h_u * u2_u * u2_u))
+                    r1 = -float(np.sum(h_u * u1_u * d_fw_u))
+                    r2 = -float(np.sum(h_u * u2_u * d_fw_u))
                     det = g11 * g22 - g12 * g12
                     if det > 1e-18 and g11 > 1e-18 and g22 > 1e-18:
                         gam1 = (r1 * g22 - r2 * g12) / det
@@ -210,9 +210,9 @@ class TrafficAssignment:
 
                 # Fallback to Conjugate Frank-Wolfe (CFW) if BFW wasn't active/accepted
                 if used_mode == "fw":
-                    den = float(np.sum(h_e * u1_e * (d_fw_e - u1_e)))
+                    den = float(np.sum(h_u * u1_u * (d_fw_u - u1_u)))
                     if abs(den) > 1e-15:
-                        mu = float(np.sum(h_e * u1_e * d_fw_e)) / den
+                        mu = float(np.sum(h_u * u1_u * d_fw_u)) / den
                         if 0.0 < mu < 0.999:
                             cand = mu * s_prev1 + (1.0 - mu) * y
                             if float(np.dot(c_arc, cand - x)) < -1e-9:
@@ -227,8 +227,8 @@ class TrafficAssignment:
                 fw_steps += 1
 
             direction = s_target - x
-            d_e = g.arc_to_edge_sum(direction)
-            lam = _exact_bisection_line_search(g, x_e, d_e)
+            d_u = g.arc_to_bpr_sum(direction)
+            lam = _exact_bisection_line_search(g, x_u, d_u)
 
             if lam >= 0.999:
                 # Full step reached boundary: restart conjugate history
@@ -300,18 +300,36 @@ class TrafficAssignment:
     ) -> dict[str, Any]:
         g = self.graph
         x_e = g.arc_to_edge_sum(x_arc)
+        c_arc = g.bpr_arc_cost(x_arc)
         c_e = g.bpr_edge_cost(x_e)
 
         flow_ab = np.zeros(g.n_edges, dtype=np.float64)
         flow_ba = np.zeros(g.n_edges, dtype=np.float64)
+        time_ab = np.zeros(g.n_edges, dtype=np.float64)
+        time_ba = np.zeros(g.n_edges, dtype=np.float64)
+        cap_ab = np.zeros(g.n_edges, dtype=np.float64)
+        cap_ba = np.zeros(g.n_edges, dtype=np.float64)
         fwd_mask = g.arc_is_fwd
         if np.any(fwd_mask):
-            np.add.at(flow_ab, g.arc_to_edge[fwd_mask], x_arc[fwd_mask])
+            fwd_e = g.arc_to_edge[fwd_mask]
+            np.add.at(flow_ab, fwd_e, x_arc[fwd_mask])
+            time_ab[fwd_e] = c_arc[fwd_mask]
+            cap_ab[fwd_e] = g.bpr_cap[g.arc_to_bpr[fwd_mask]]
         bwd_mask = ~fwd_mask
         if np.any(bwd_mask):
-            np.add.at(flow_ba, g.arc_to_edge[bwd_mask], x_arc[bwd_mask])
+            bwd_e = g.arc_to_edge[bwd_mask]
+            np.add.at(flow_ba, bwd_e, x_arc[bwd_mask])
+            time_ba[bwd_e] = c_arc[bwd_mask]
+            cap_ba[bwd_e] = g.bpr_cap[g.arc_to_bpr[bwd_mask]]
 
-        vc_arr = x_e / g.edge_cap
+        if g.directional_bpr:
+            vc_ab = np.where(cap_ab > 0.0, flow_ab / np.maximum(cap_ab, 1.0), 0.0)
+            vc_ba = np.where(cap_ba > 0.0, flow_ba / np.maximum(cap_ba, 1.0), 0.0)
+            vc_arr = np.maximum(vc_ab, vc_ba)
+        else:
+            vc_ab = flow_ab / g.edge_cap
+            vc_ba = flow_ba / g.edge_cap
+            vc_arr = x_e / g.edge_cap
         road_mask = ~g.edge_is_connector
         total_flow = float(np.sum(x_e[road_mask])) if np.any(road_mask) else float(np.sum(x_e))
         max_vc = float(np.max(vc_arr[road_mask])) if np.any(road_mask) else float(np.max(vc_arr)) if vc_arr.size else 0.0
@@ -320,18 +338,25 @@ class TrafficAssignment:
         for eidx in range(g.n_edges):
             if g.edge_is_connector[eidx]:
                 continue
-            link_records.append({
+            rec = {
                 "link_id": g.edge_link_ids[eidx],
                 "flow_ab": round(float(flow_ab[eidx]), 4),
                 "flow_ba": round(float(flow_ba[eidx]), 4),
                 "flow_tot": round(float(x_e[eidx]), 4),
                 "vc": round(float(vc_arr[eidx]), 6),
-                "congested_time_min": round(float(c_e[eidx]) / 60.0, 4),
-            })
+                "congested_time_min": round(float(max(time_ab[eidx], time_ba[eidx]) if g.directional_bpr else c_e[eidx]) / 60.0, 4),
+            }
+            if g.directional_bpr:
+                rec["vc_ab"] = round(float(vc_ab[eidx]), 6)
+                rec["vc_ba"] = round(float(vc_ba[eidx]), 6)
+                rec["time_ab_min"] = round(float(time_ab[eidx]) / 60.0, 4)
+                rec["time_ba_min"] = round(float(time_ba[eidx]) / 60.0, 4)
+            link_records.append(rec)
 
         out = {
             "ok": True,
             "method": self.method,
+            "directional_bpr": g.directional_bpr,
             "backend": backend_used,
             "iterations": int(iterations),
             "relative_gap": round(float(relative_gap), 6),
@@ -343,6 +368,7 @@ class TrafficAssignment:
             "elapsed_ms": round(float(elapsed_ms), 3),
             "arc_flows": x_arc,
             "edge_flows": x_e,
+            "arc_costs": c_arc,
             "link_records": link_records,
         }
         if extra:
@@ -359,10 +385,11 @@ def assign_project(
     max_iter: int = 100,
     rel_gap_tol: float = 1e-3,
     backend: str = "auto",
+    directional_bpr: bool = False,
     save_run_name: str | None = None,
 ) -> dict[str, Any]:
     """One-call AequilibraE-style pipeline: SQLite TrafficProject + OMXFile -> BFW assignment -> SQLite persistence."""
-    graph = project.to_csr_graph()
+    graph = project.to_csr_graph(directional_bpr=directional_bpr)
     solver = TrafficAssignment(
         graph,
         method=method,

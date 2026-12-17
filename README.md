@@ -22,7 +22,7 @@ TransCAD 是交通规划与交通工程领域的标准桌面软件，但日常�
 - **场景自适应参数模板（`profiles/`）与轻量级学习打分器**：内置 4 套基于 6 城 TNTP 实测 + NCHRP 716/HCM/CJJ 37 先验 + 184 样本分等级 BPR 拟合（RMSE `2.18 → 0.051`，-97.6%）固化的场景模板（`cbd_high_density` / `urban_mixed` / `suburban_newtown` / `river_barrier_corridor`），以及纯 Python L2 逻辑回归边界/连杆打分器（`profiles/learned_scorers.json`，快速路硬屏蔽违规率 `0%`）；配套 4 道单调防退化离线回归门禁（`test/planner-regression.test.mjs`），每次改动自动在 `datasets/taz-od-v1` 与 `datasets/param-fitting-v1` 上校验只升不降。
 - **多宿主与工程化护航**：一套仓库同时支持 **dsh**（`cordis.patch.yml`）、**Antigravity**（`.antigravity-plugin/plugin.json` + `mcp_config.json` + 静默 `SessionStart` 预检钩子）、**Codex**（`.codex-plugin/plugin.json` + `.mcp.json`）及通用 MCP；内置 `npm test` 零依赖离线契约单测与 GitHub Actions CI。
 
-**验收状态（v0.31.0，TransCAD 6.0 build 6030）**：54 工具模块化架构（`server/server.py` 5,593 行瘦身至 356 行薄入口 + 6 个领域模块 + 进程内直调 `engine/`）、11/11 Python 原生单测通过（含 Training-Serving Parity `atol=1e-9`、P1/P0/P2 全覆盖）、20/20 离线契约与规划师回归门禁在英文 Windows `cp1252` 下全绿（`01_sioux_falls` BFW 86 步收敛至 `rel_gap=8.4e-5`、`02_anaheim` `R²=0.9994`）。详细验收数据与 Bug 修复台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
+**验收状态（v0.31.1，TransCAD 6.0 build 6030）**：54 工具模块化架构（`server/server.py` 薄入口 + 6 个领域模块 + 进程内直调 `engine/` + 实机验证 `.dbd`/`.mtx` 多 Core 与 `CreateMatrixFromView` 任意区号动态建表桥接）、27/27 Python 原生单测通过（含 16 项红队对抗回归测试、Training-Serving Parity `atol=1e-9`、P1/P0/P2 全覆盖）、20/20 离线契约与规划师回归门禁在英文 Windows `cp1252` 下全绿（`01_sioux_falls` BFW 86 步收敛至 `rel_gap=8.4e-5`、`02_anaheim` `R²=0.9994`）。详细实机联调与卡点记录见 [docs/LIVE-BRIDGE-ISSUES.md](docs/LIVE-BRIDGE-ISSUES.md)，历史验收台账见 [docs/SELF-CHECK-REPORT.md](docs/SELF-CHECK-REPORT.md)，能力边界速查见 [docs/STATUS.md](docs/STATUS.md)。
 
 ```
 .antigravity-plugin/  Antigravity 插件清单 + mcp_config.json + hooks.json

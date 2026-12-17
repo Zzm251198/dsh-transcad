@@ -669,7 +669,7 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
 
 @DEFAULT_REGISTRY.tool(
     'tc_project',
-    "In-process high-performance transport modeling backend (zero subprocess): build/validate SQLite TrafficProject with topology triggers, clean networks, export GMNS/OMX, run 4-step demand+BFW, run multi-period Quasi-DTA with queue carry-over, trace Select-Link bottlenecks, and poll async compute jobs.",
+    "In-process high-performance transport modeling backend (zero subprocess) with TransCAD .dbd/.mtx bridge: build/validate SQLite TrafficProject with topology triggers, clean networks, export GMNS/OMX/flows, bridge .dbd/.shp and .mtx<->.omx, run 4-step demand+BFW, run metered Quasi-DTA, trace proportional Select-Link bottlenecks, and poll async compute jobs.",
     {
             "type": "object",
             "properties": {
@@ -677,16 +677,29 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
                     "type": "string",
                     "enum": [
                         "info", "build", "validate", "export_omx", "export_gmns",
+                        "export_flows", "import_dbd", "import_mtx", "export_mtx",
                         "clean_network", "four_step", "assign", "dta", "select_link", "job_status",
                     ],
                     "description": "backend operation (all in-process); assign/four_step/dta support async_mode=true returning a job_id polled via job_status",
                 },
                 "project": S("SQLite TrafficProject path (.sqlite)"),
-                "network": S("road network JSON/GeoJSON/GMNS dir/SQLite path"),
+                "network": S("road network JSON/GeoJSON/SHP/GMNS dir/SQLite path"),
+                "dbd": S("import_dbd: TransCAD .dbd file path, .shp path, or open layer name"),
+                "base_map": S("import_dbd: optional base .map file used to mount .dbd temporarily when no map window is open"),
+                "layer": S("import_dbd: open TransCAD layer name when exporting directly from active map"),
+                "coord_mode": {"type": "string", "enum": ["auto", "wgs84", "planar"],
+                               "description": "import_dbd/build: coordinate interpretation for length calculation (default auto)"},
+                "length_unit": {"type": "string", "enum": ["auto", "m", "km"],
+                                "description": "import_dbd/build: unit of attribute LENGTH field when present (default auto)"},
+                "mtx": S("import_mtx/export_mtx: TransCAD native .mtx matrix path"),
+                "core": S("import_mtx/export_mtx: specific .mtx core name (e.g. 'HBNW') or 'all' for all cores"),
+                "template": S("export_mtx: optional existing .mtx template (omit to create arbitrary-ID .mtx dynamically via CreateMatrixFromView)"),
+                "od_zone_ids": A("import_mtx: optional explicit zone IDs when reading .mtx without TAZ (auto-probed via tc_matrix_meta when omitted)"),
                 "taz": S("TAZ state JSON path from tc_make_taz"),
-                "omx": S("Open Matrix (.omx) path (input for assign/dta/select_link, output for export_omx/four_step)"),
+                "omx": S("Open Matrix (.omx) path (input for assign/dta/select_link/export_mtx, output for export_omx/import_mtx/four_step)"),
                 "od": S("OD CSV/JSON/OMX path"),
-                "out": S("output file or directory path (for export_omx / export_gmns / clean_network)"),
+                "out": S("output file or directory path (for export_omx / export_gmns / export_flows / clean_network)"),
+                "run_id": N("export_flows: specific assignment_runs.run_id to export (default latest run)"),
                 "matrix_name": S("OMX matrix name (default 'trips')"),
                 "omx_format": {"type": "string", "enum": ["auto", "hdf5", "zip-npy"],
                                "description": "OMX serialization backend (default auto)"},
@@ -695,6 +708,7 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
                            "description": "assignment algorithm (default bfw)"},
                 "backend": {"type": "string", "enum": ["auto", "scipy", "python_csr"],
                             "description": "shortest-path kernel backend (default auto)"},
+                "directional_bpr": {"type": "boolean", "description": "evaluate BPR independently per travel direction (AB/BA) on two-way links; default false"},
                 "run_name": S("label stored in assignment_runs table"),
                 "max_iter": N("max equilibrium iterations; default 100"),
                 "rel_gap": N("relative gap tolerance; default 0.001"),
@@ -711,6 +725,7 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
                 "consolidate_radius_m": N("clean_network/four_step: merge micro-intersection clusters within radius (m); default 0"),
                 "protect_grade_separated": {"type": "boolean", "description": "clean_network: protect bridges/tunnels from planar split; default true"},
                 "gamma": N("four_step gravity impedance decay parameter; default 0.12"),
+                "feedback_iters": N("four_step MSA congested-skim feedback iterations; default 3"),
                 "period_factors": A("dta: demand multipliers per time slice (e.g. [0.75, 1.15, 1.30, 0.80])"),
                 "period_minutes": N("dta: minutes per time slice; default 15"),
                 "target_links": A("select_link: list of link_ids to trace contributing OD pairs"),
@@ -787,6 +802,411 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         res = export_gmns(bundle, out_dir)
         return {**res, "path_info": out_info}
 
+    if action == "export_flows":
+        if not args.get("project"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "project (.sqlite) is required for action='export_flows'"}
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="in")
+        if not os.path.exists(proj_p):
+            return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
+        out_csv, out_info = resolve_path(str(args.get("out") or "analysis/link_flows.csv"), kind="out")
+        if not out_csv.lower().endswith(".csv"):
+            out_csv = out_csv + ".csv"
+        out_geojson = os.path.splitext(out_csv)[0] + ".geojson"
+        import csv as _csv
+        with TrafficProject(proj_p) as proj:
+            req_rid = args.get("run_id")
+            if req_rid is not None:
+                run_row = proj.conn.execute("SELECT * FROM assignment_runs WHERE run_id = ?", (int(req_rid),)).fetchone()
+            else:
+                run_row = proj.conn.execute("SELECT * FROM assignment_runs ORDER BY run_id DESC LIMIT 1").fetchone()
+            if not run_row:
+                return {"ok": False, "kind": "missing_file", "message": "no assignment runs stored in project"}
+            rid = int(run_row["run_id"])
+            rows = proj.conn.execute(
+                """
+                SELECT f.link_id, f.flow_ab, f.flow_ba, f.flow_tot, f.vc, f.congested_time_min, f.los,
+                       l.a_node, l.b_node, l.klass, l.capacity, l.speed_kmh, l.length_m, l.geometry_json
+                FROM link_flows f
+                JOIN links l ON l.link_id = f.link_id
+                WHERE f.run_id = ?
+                ORDER BY l.rowid
+                """,
+                (rid,),
+            ).fetchall()
+        os.makedirs(os.path.dirname(os.path.abspath(out_csv)) or ".", exist_ok=True)
+        features: list[dict[str, Any]] = []
+        with open(out_csv, "w", encoding="utf-8", newline="") as fh:
+            w = _csv.writer(fh)
+            w.writerow(["ID", "LINK_ID", "A_NODE", "B_NODE", "KLASS", "CAPACITY", "FLOW_AB", "FLOW_BA", "FLOW_TOT", "VC", "TIME_MIN", "LOS"])
+            for idx, r in enumerate(rows, start=1):
+                w.writerow([
+                    idx, r["link_id"], r["a_node"], r["b_node"], r["klass"], round(float(r["capacity"]), 2),
+                    round(float(r["flow_ab"]), 4), round(float(r["flow_ba"]), 4), round(float(r["flow_tot"]), 4),
+                    round(float(r["vc"]), 6), round(float(r["congested_time_min"]), 4), r["los"],
+                ])
+                pts = json.loads(r["geometry_json"]) if r["geometry_json"] else []
+                if len(pts) >= 2:
+                    features.append({
+                        "type": "Feature",
+                        "properties": {
+                            "ID": r["link_id"],
+                            "KLASS": r["klass"],
+                            "CAPACITY": round(float(r["capacity"]), 2),
+                            "FLOW": round(float(r["flow_tot"]), 4),
+                            "FLOW_AB": round(float(r["flow_ab"]), 4),
+                            "FLOW_BA": round(float(r["flow_ba"]), 4),
+                            "VC": round(float(r["vc"]), 6),
+                            "TIME_MIN": round(float(r["congested_time_min"]), 4),
+                            "LOS": r["los"],
+                        },
+                        "geometry": {"type": "LineString", "coordinates": pts},
+                    })
+        with open(out_geojson, "w", encoding="utf-8") as fh:
+            json.dump({"type": "FeatureCollection", "features": features}, fh, ensure_ascii=False)
+        return {
+            "ok": True,
+            "run_id": rid,
+            "run_name": run_row["run_name"],
+            "method": run_row["method"],
+            "links_exported": len(rows),
+            "csv": os.path.abspath(out_csv),
+            "geojson": os.path.abspath(out_geojson),
+            "hint": "Join csv to TransCAD .dbd via LINK_ID or pass geojson directly to tc_style_overlay / tc_draw_features",
+            "path_info": out_info,
+        }
+
+    if action == "import_dbd":
+        if not args.get("project"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "project (.sqlite) is required for action='import_dbd'"}
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="out")
+        src_dbd = args.get("dbd") or args.get("network")
+        layer_name = args.get("layer")
+        if not src_dbd and not layer_name:
+            return {"ok": False, "kind": "missing_required_argument", "message": "give dbd (.dbd/.shp path) or layer (open TransCAD layer) for action='import_dbd'"}
+        shp_p = None
+        attr_csv = None
+        ffb_columns: list[str] = []
+        opened_temp_map = None
+        mounted_temp_layer = None
+        active_map = None
+
+        def _discover_base_map() -> str | None:
+            import glob as _glob
+            cands: list[str] = []
+            if args.get("base_map"):
+                bm, _ = resolve_path(str(args["base_map"]), kind="in")
+                cands.append(bm)
+            home = os.path.expanduser("~")
+            cands.extend([
+                os.path.join(home, "TransCAD", "wtest", "NESOUTH.MAP"),
+                os.path.join(home, "Documents", "Caliper", "TransCAD Demo 6.0", "Tutorial", "BESTROUT.MAP"),
+                os.path.join(home, "Documents", "Caliper", "TransCAD Demo 6.0", "Tutorial", "AshLanduse.map"),
+            ])
+            docs_cal = os.path.join(home, "Documents", "Caliper")
+            if os.path.isdir(docs_cal):
+                cands.extend(sorted(_glob.glob(os.path.join(docs_cal, "**", "*.map"), recursive=True))[:10])
+            for c in cands:
+                if c and os.path.isfile(c):
+                    return c
+            return None
+
+        try:
+            if src_dbd:
+                cand_p, _ = resolve_path(str(src_dbd), kind="in")
+                if cand_p.lower().endswith(".shp"):
+                    if not os.path.exists(cand_p):
+                        return {"ok": False, "kind": "missing_file", "message": f"shapefile not found: {cand_p}"}
+                    shp_p = cand_p
+                elif cand_p.lower().endswith(".dbd"):
+                    if not os.path.exists(cand_p):
+                        return {"ok": False, "kind": "missing_file", "message": f"TransCAD .dbd not found: {cand_p}"}
+                    from server.tools.map_layers import (
+                        tool_add_layer,
+                        tool_close_map,
+                        tool_export_shapefile,
+                        tool_open_map,
+                    )
+                    temp_dir = os.path.join(os.path.dirname(proj_p) or ".", "_dbd_bridge")
+                    os.makedirs(temp_dir, exist_ok=True)
+                    exp_shp = os.path.join(temp_dir, f"dbd_{int(time.time() * 1000) % 1000000}.shp")
+                    cand_csv = os.path.splitext(exp_shp)[0] + "_attrs.csv"
+                    # Step 1: Export native FFB (.bin/.DCB) attributes directly (ExportShapefile omits .dbf on TransCAD 6.0)
+                    sibling_bin = os.path.splitext(cand_p)[0] + ".bin"
+                    if os.path.exists(sibling_bin) or os.path.exists(os.path.splitext(cand_p)[0] + ".BIN"):
+                        try:
+                            ffb_res = tool_export_table({"kind": "ffb", "source": cand_p, "path": cand_csv})
+                            if ffb_res.get("ok") and os.path.isfile(cand_csv):
+                                attr_csv = cand_csv
+                                ffb_columns = list(ffb_res.get("columns") or [])
+                        except Exception:
+                            attr_csv = None
+                    # Step 2: Mount .dbd onto a map window (opening a temporary neutral base map if needed) & ExportShapefile
+                    ok_maps, live_maps = DRIVER.try_call("GetMapNames")
+                    live_list = [str(m) for m in live_maps] if (ok_maps and isinstance(live_maps, (list, tuple))) else []
+                    active_map = live_list[0] if live_list else None
+                    if not active_map:
+                        bm = _discover_base_map()
+                        if not bm:
+                            return {
+                                "ok": False,
+                                "kind": "missing_file",
+                                "message": "no map window is open and no neutral base .map was found; pass base_map or open a .map first",
+                            }
+                        om = tool_open_map({"path": bm})
+                        if not om.get("ok") or not om.get("map"):
+                            return {"ok": False, "kind": "dbd_export_failed", "message": f"failed to open base_map {bm}: {om}"}
+                        active_map = str(om["map"])
+                        opened_temp_map = active_map
+                    alias = f"DSH_DBD_{int(time.time() * 1000) % 100000}"
+                    al = tool_add_layer({"map": active_map, "layer": alias, "file": cand_p})
+                    if not al.get("ok"):
+                        # If the currently open map already contains this .dbd ("Duplicate layer."), retry on a fresh neutral base map
+                        bm = _discover_base_map()
+                        if bm and opened_temp_map is None:
+                            om = tool_open_map({"path": bm})
+                            if om.get("ok") and om.get("map"):
+                                active_map = str(om["map"])
+                                opened_temp_map = active_map
+                                al = tool_add_layer({"map": active_map, "layer": alias, "file": cand_p})
+                    if not al.get("ok") or not al.get("layer"):
+                        return {"ok": False, "kind": "dbd_export_failed", "message": f"failed to mount .dbd layer: {al.get('message') or al}", "detail": al}
+                    mounted_temp_layer = str(al["layer"])
+                    exp_res = tool_export_shapefile({"layer": mounted_temp_layer, "path": exp_shp})
+                    if not exp_res.get("ok"):
+                        return {"ok": False, "kind": "dbd_export_failed", "message": f"ExportShapefile failed: {exp_res.get('message') or exp_res}", "detail": exp_res}
+                    shp_p = exp_shp
+                else:
+                    return {"ok": False, "kind": "invalid_argument", "message": f"expected .dbd or .shp path, got: {cand_p}"}
+            else:
+                from server.tools.map_layers import tool_export_shapefile
+                temp_dir = os.path.join(os.path.dirname(proj_p) or ".", "_dbd_bridge")
+                os.makedirs(temp_dir, exist_ok=True)
+                exp_shp = os.path.join(temp_dir, f"layer_{int(time.time() * 1000) % 1000000}.shp")
+                exp_res = tool_export_shapefile({"layer": str(layer_name), "path": exp_shp})
+                if not exp_res.get("ok"):
+                    return {"ok": False, "kind": "dbd_export_failed", "message": f"failed to export layer via TransCAD COM: {exp_res.get('message') or exp_res}", "detail": exp_res}
+                shp_p = exp_shp
+
+            bundle = load_network(
+                shp_p,
+                attr_csv=attr_csv,
+                default_speed=float(args.get("speed", 40.0)),
+                default_capacity=float(args.get("capacity", 1000.0)),
+                one_way=bool(args.get("one_way", False)),
+                coord_mode=str(args.get("coord_mode") or "auto"),
+                length_unit=str(args.get("length_unit") or "auto"),
+            )
+            with TrafficProject(proj_p) as proj:
+                imp = proj.import_bundle(
+                    bundle,
+                    default_alpha=float(args.get("bpr_alpha", 0.15)),
+                    default_beta=float(args.get("bpr_beta", 4.0)),
+                    first_thru_node=int(args.get("first_thru_node", 1)),
+                )
+                topo = proj.validate_topology()
+            return {
+                "ok": True,
+                "source_dbd": os.path.abspath(str(src_dbd)) if src_dbd else None,
+                "source_shp": os.path.abspath(shp_p),
+                "attributes_merged_from_ffb": bool(attr_csv),
+                "ffb_columns": ffb_columns,
+                "length_sources": bundle.metadata.get("length_sources", []),
+                **imp,
+                "topology": topo,
+                "path_info": proj_info,
+            }
+        finally:
+            if opened_temp_map:
+                try:
+                    from server.tools.map_layers import tool_close_map
+                    tool_close_map({"map": opened_temp_map})
+                except Exception:
+                    pass
+            elif mounted_temp_layer and active_map:
+                try:
+                    DRIVER.try_call("DropLayer", active_map, mounted_temp_layer)
+                except Exception:
+                    pass
+
+    if action == "import_mtx":
+        mtx_raw = args.get("mtx") or args.get("od")
+        if not mtx_raw:
+            return {"ok": False, "kind": "missing_required_argument", "message": "mtx (.mtx path) is required for action='import_mtx'"}
+        mtx_p, _ = resolve_path(str(mtx_raw), kind="in")
+        if not os.path.exists(mtx_p):
+            return {"ok": False, "kind": "missing_file", "message": f"TransCAD .mtx not found: {mtx_p}"}
+        omx_out, out_info = resolve_path(str(args.get("omx") or args.get("out") or (os.path.splitext(mtx_p)[0] + ".omx")), kind="out")
+        row_ids = [str(z) for z in (args.get("od_zone_ids") or [])]
+        col_ids = list(row_ids)
+        matrix_cores: list[str] = []
+        req_core = str(args.get("core") or "").strip()
+
+        if not row_ids and args.get("taz"):
+            taz_p, _ = resolve_path(str(args["taz"]), kind="in")
+            with open(taz_p, "r", encoding="utf-8-sig") as fh:
+                tjson = json.load(fh)
+            row_ids = [str(z["id"]) for z in (tjson.get("zones_data") or [])]
+            col_ids = list(row_ids)
+
+        if not row_ids or req_core.lower() == "all":
+            # Native GISDK macro tc_matrix_meta reads row/col labels & core names via CreateMatrixCurrency
+            from server.tools.plan import ensure_macro_db, tool_macro_build
+            try:
+                meta = DRIVER.macro("tc_matrix_meta", ensure_macro_db(), os.path.abspath(mtx_p))
+            except GisdkError as exc:
+                if "couldn't find macro" in exc.message.lower():
+                    tool_macro_build({})
+                    meta = DRIVER.macro("tc_matrix_meta", ensure_macro_db(), os.path.abspath(mtx_p))
+                else:
+                    meta = None
+            if isinstance(meta, (list, tuple)) and len(meta) >= 3 and meta[0] == 1:
+                if not row_ids and isinstance(meta[1], (list, tuple)) and meta[1]:
+                    row_ids = [str(v) for v in meta[1]]
+                if not col_ids and isinstance(meta[2], (list, tuple)) and meta[2]:
+                    col_ids = [str(v) for v in meta[2]]
+                if len(meta) >= 4 and isinstance(meta[3], (list, tuple)):
+                    matrix_cores = [str(v) for v in meta[3]]
+        if not row_ids or not col_ids:
+            return {
+                "ok": False,
+                "kind": "missing_required_argument",
+                "message": "could not auto-read .mtx labels via tc_matrix_meta; pass od_zone_ids or taz",
+            }
+
+        # Determine target core list: 'all' imports every core into /data/<core>; otherwise a single requested or default core
+        if req_core.lower() == "all":
+            target_cores = list(matrix_cores) if matrix_cores else [""]
+        elif req_core:
+            target_cores = [req_core]
+        else:
+            target_cores = [""]
+
+        tmp_csv = os.path.splitext(omx_out)[0] + ".__mtx_import.csv"
+        try:
+            omx_combined: OMXFile | None = None
+            imported_cores: list[str] = []
+            for c_idx, cname in enumerate(target_cores):
+                exp_args: dict[str, Any] = {
+                    "kind": "matrix",
+                    "source": mtx_p,
+                    "rows": row_ids,
+                    "columns": col_ids,
+                    "path": tmp_csv,
+                }
+                if cname:
+                    exp_args["core"] = cname
+                exp = tool_export_table(exp_args)
+                if not exp.get("ok"):
+                    return {"ok": False, "kind": "mtx_export_failed", "message": f"failed to bridge .mtx (core={cname or 'default'}): {exp.get('message') or exp}", "detail": exp}
+                mname = (
+                    cname
+                    if cname
+                    else str(args.get("matrix_name") or (matrix_cores[0] if matrix_cores else "trips"))
+                )
+                if len(target_cores) == 1 and args.get("matrix_name"):
+                    mname = str(args["matrix_name"])
+                part = OMXFile.from_csv(tmp_csv, matrix_name=mname)
+                if omx_combined is None:
+                    omx_combined = part
+                else:
+                    omx_combined.add_matrix(mname, part.get_matrix(mname))
+                imported_cores.append(mname)
+            assert omx_combined is not None
+            saved = omx_combined.save(omx_out, format=str(args.get("omx_format") or "auto"))
+            return {
+                **saved,
+                "source_mtx": mtx_p,
+                "matrix_cores": matrix_cores,
+                "imported_cores": imported_cores,
+                "summary": omx_combined.summary(),
+                "path_info": out_info,
+            }
+        finally:
+            if os.path.exists(tmp_csv):
+                try:
+                    os.remove(tmp_csv)
+                except OSError:
+                    pass
+
+    if action == "export_mtx":
+        omx_raw = args.get("omx") or args.get("od")
+        if not omx_raw:
+            return {"ok": False, "kind": "missing_required_argument", "message": "omx or od path is required for action='export_mtx'"}
+        omx_p, _ = resolve_path(str(omx_raw), kind="in")
+        if not os.path.exists(omx_p):
+            return {"ok": False, "kind": "missing_file", "message": f"OD/OMX not found: {omx_p}"}
+        mtx_out, out_info = resolve_path(str(args.get("mtx") or args.get("out") or (os.path.splitext(omx_p)[0] + ".mtx")), kind="out")
+        from server.tools.matrix import _create_matrix_from_csv_dynamic, tool_matrix_create, tool_matrix_values
+        req_core = str(args.get("core") or "").strip()
+        mname = args.get("matrix_name") or (None if req_core.lower() == "all" else (req_core or None))
+        omx = load_od(omx_p, matrix_name=mname)
+        zones = [str(z) for z in omx.get_lookup()]
+
+        # Multi-core or arbitrary-ID dynamic creation via CreateMatrixFromView (default when no explicit template)
+        if not args.get("template"):
+            if req_core.lower() == "all":
+                mat_names = omx.list_matrices()
+            else:
+                mat_names = [mname if (mname and mname in omx.matrices) else omx.list_matrices()[0]]
+            core_dict = {
+                mn: [round(float(v), 6) for v in omx.get_matrix(mn).reshape(-1)]
+                for mn in mat_names
+            }
+            dyn = _create_matrix_from_csv_dynamic(mtx_out, zones, core_dict)
+            if dyn["ok"]:
+                check = zones[: min(2, len(zones))]
+                rb_vals = None
+                rb_ok = False
+                try:
+                    back = tool_matrix_values({"path": mtx_out, "rows": check, "columns": check, "core": dyn["cores"][0]})
+                    rb_vals = back.get("values")
+                    rb_ok = bool(back.get("ok"))
+                except Exception:
+                    rb_ok = False
+                return {
+                    "ok": True,
+                    "method": "CreateMatrixFromView",
+                    "mtx": dyn["matrix"],
+                    "template": None,
+                    "zones": len(zones),
+                    "cores": dyn["cores"],
+                    "cells_written": dyn["cells_written"],
+                    "readback": rb_vals,
+                    "readback_ok": rb_ok,
+                    "path_info": out_info,
+                }
+
+        mat = omx.get_matrix(mname)
+        flat_vals = [round(float(v), 6) for v in mat.reshape(-1)]
+        create_args: dict[str, Any] = {
+            "ids": zones,
+            "out": mtx_out,
+            "values": flat_vals,
+        }
+        if args.get("template"):
+            create_args["template"] = str(args["template"])
+        cr = tool_matrix_create(create_args)
+        if not cr.get("ok"):
+            return {
+                "ok": False,
+                "kind": "mtx_create_failed",
+                "message": f"failed to write .mtx via tc_matrix_create: {cr.get('hint') or cr.get('message') or cr}",
+                "detail": cr,
+                "path_info": out_info,
+            }
+        return {
+            "ok": True,
+            "method": cr.get("method", "template_fill"),
+            "mtx": cr.get("matrix") or mtx_out,
+            "template": cr.get("template"),
+            "zones": len(zones),
+            "cores": cr.get("cores"),
+            "cells_written": cr.get("cells_written", len(flat_vals)),
+            "readback": cr.get("readback"),
+            "readback_ok": cr.get("readback_ok"),
+            "path_info": out_info,
+        }
+
     if action == "clean_network":
         src = args.get("network") or args.get("project")
         if not src:
@@ -842,6 +1262,7 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
                 max_iter=int(args.get("max_iter", 100)),
                 rel_gap_tol=float(args.get("rel_gap", 1e-3)),
                 one_way=bool(args.get("one_way", False)),
+                feedback_iters=int(args.get("feedback_iters", 3)),
             )
 
         if args.get("async_mode"):
@@ -906,13 +1327,15 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         mname = args.get("matrix_name")
         omx = load_od(od_p, matrix_name=mname)
 
+        dir_bpr = bool(args.get("directional_bpr", False))
+
         if action == "dta":
             factors = args.get("period_factors") or [0.75, 1.15, 1.30, 0.80]
             p_min = float(args.get("period_minutes", 15.0))
 
             def _exec_dta() -> dict[str, Any]:
                 with TrafficProject(proj_p) as proj:
-                    g = proj.to_csr_graph()
+                    g = proj.to_csr_graph(directional_bpr=dir_bpr)
                 res = run_quasi_dta(
                     g,
                     omx.get_matrix(mname),
@@ -937,24 +1360,18 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
             if not tlinks:
                 return {"ok": False, "kind": "missing_required_argument", "message": "target_links is required for action='select_link'"}
             with TrafficProject(proj_p) as proj:
-                g = proj.to_csr_graph()
-                ue = assign_project(
-                    proj,
-                    omx,
-                    matrix_name=mname,
-                    method=str(args.get("method") or "bfw"),
-                    max_iter=int(args.get("max_iter", 80)),
-                    rel_gap_tol=float(args.get("rel_gap", 1e-3)),
-                    backend=str(args.get("backend") or "auto"),
-                )
+                g = proj.to_csr_graph(directional_bpr=dir_bpr)
             sl = select_link_analysis(
                 g,
                 tlinks,
                 omx.get_matrix(mname),
                 omx.get_lookup(),
-                edge_flows=ue["edge_flows"],
                 backend=str(args.get("backend") or "auto"),
                 top_n=int(args.get("top_n", 20)),
+                mode="ue_proportional",
+                method=str(args.get("method") or "bfw"),
+                max_iter=int(args.get("max_iter", 80)),
+                rel_gap_tol=float(args.get("rel_gap", 1e-3)),
             )
             sl["db_path"] = proj_p
             sl["path_info"] = proj_info
@@ -974,9 +1391,10 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
                     max_iter=int(args.get("max_iter", 100)),
                     rel_gap_tol=float(args.get("rel_gap", 1e-3)),
                     backend=str(args.get("backend") or "auto"),
+                    directional_bpr=dir_bpr,
                     save_run_name=run_name,
                 )
-            compact = {k: v for k, v in res.items() if k not in ("arc_flows", "edge_flows", "link_records")}
+            compact = {k: v for k, v in res.items() if k not in ("arc_flows", "edge_flows", "arc_costs", "link_records")}
             compact["links_persisted"] = len(res.get("link_records") or [])
             compact["top_links"] = sorted(
                 res.get("link_records") or [],

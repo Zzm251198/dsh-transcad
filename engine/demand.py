@@ -194,41 +194,51 @@ def run_gravity_model(
     if not allow_intrazonal and n > 1:
         np.fill_diagonal(F, 0.0)
 
-    # Ensure every active row/col has non-zero friction mass
+    # Keep unreachable zones strictly zeroed (never hallucinate 999-min phantom trips)
+    unreachable_origins = [zone_ids[i] for i in range(n) if P[i] > 0.0 and float(F[i, :].sum()) <= 1e-15]
+    unreachable_dests = [zone_ids[j] for j in range(n) if A[j] > 0.0 and float(F[:, j].sum()) <= 1e-15]
+    P_eff = P.copy()
+    A_eff = A.copy()
+    dropped_prod = 0.0
+    dropped_attr = 0.0
     for i in range(n):
-        if P[i] > 0.0 and float(F[i, :].sum()) <= 1e-15:
-            F[i, :] = 1e-6
-            if not allow_intrazonal and n > 1:
-                F[i, i] = 0.0
+        if P_eff[i] > 0.0 and float(F[i, :].sum()) <= 1e-15:
+            dropped_prod += float(P_eff[i])
+            P_eff[i] = 0.0
     for j in range(n):
-        if A[j] > 0.0 and float(F[:, j].sum()) <= 1e-15:
-            F[:, j] = 1e-6
-            if not allow_intrazonal and n > 1:
-                F[j, j] = 0.0
+        if A_eff[j] > 0.0 and float(F[:, j].sum()) <= 1e-15:
+            dropped_attr += float(A_eff[j])
+            A_eff[j] = 0.0
+    # Re-balance reachable attractions to match reachable productions
+    sum_pe = float(P_eff.sum())
+    sum_ae = float(A_eff.sum())
+    if sum_pe > 0.0 and sum_ae > 0.0 and abs(sum_pe - sum_ae) > 1e-6:
+        A_eff = A_eff * (sum_pe / sum_ae)
 
-    # Doubly-constrained Furness balancing: T = diag(a) @ (P[:,None] * A[None,:] * F) @ diag(b)
-    T = np.outer(P, A) * F
-    max_err = 1.0
+    # Doubly-constrained Furness balancing over reachable zone pairs only
+    T = np.outer(P_eff, A_eff) * F
+    max_err = 0.0 if sum_pe <= 1e-12 else 1.0
     iters = 0
-    for it in range(1, int(max_iter) + 1):
-        iters = it
-        rs = T.sum(axis=1)
-        row_scale = np.where(rs > 1e-15, P / np.maximum(rs, 1e-15), 0.0)
-        T *= row_scale[:, None]
+    if sum_pe > 1e-12 and sum_ae > 1e-12:
+        for it in range(1, int(max_iter) + 1):
+            iters = it
+            rs = T.sum(axis=1)
+            row_scale = np.where(rs > 1e-15, P_eff / np.maximum(rs, 1e-15), 0.0)
+            T *= row_scale[:, None]
 
-        cs = T.sum(axis=0)
-        col_scale = np.where(cs > 1e-15, A / np.maximum(cs, 1e-15), 0.0)
-        T *= col_scale[None, :]
+            cs = T.sum(axis=0)
+            col_scale = np.where(cs > 1e-15, A_eff / np.maximum(cs, 1e-15), 0.0)
+            T *= col_scale[None, :]
 
-        max_err = max(
-            float(np.max(np.abs(T.sum(axis=1) - P))) if n else 0.0,
-            float(np.max(np.abs(T.sum(axis=0) - A))) if n else 0.0,
-        )
-        if max_err <= tol:
-            break
+            max_err = max(
+                float(np.max(np.abs(T.sum(axis=1) - P_eff))) if n else 0.0,
+                float(np.max(np.abs(T.sum(axis=0) - A_eff))) if n else 0.0,
+            )
+            if max_err <= tol:
+                break
 
     total_trips = float(T.sum())
-    mean_trip_time = float(np.sum(T * C) / max(total_trips, 1e-9))
+    mean_trip_time = float(np.sum(T * C) / max(total_trips, 1e-9)) if total_trips > 1e-9 else 0.0
 
     omx = OMXFile(
         shape=(n, n),
@@ -238,8 +248,9 @@ def run_gravity_model(
     omx.add_matrix("skim_time", C, attrs={"units": "minutes"})
     omx.add_lookup("zone_id", list(zone_ids))
 
-    report = {
-        "ok": bool(max_err <= 1e-2),
+    has_unreachable = bool(unreachable_origins or unreachable_dests)
+    report: dict[str, Any] = {
+        "ok": bool(max_err <= 1e-2 and not has_unreachable),
         "iterations": iters,
         "max_residual": round(max_err, 6),
         "total_trips": round(total_trips, 2),
@@ -247,7 +258,16 @@ def run_gravity_model(
         "nonzero_od_pairs": int(np.count_nonzero(T > 1e-6)),
         "gamma": float(gamma),
         "allow_intrazonal": bool(allow_intrazonal),
+        "unreachable_origin_zones": unreachable_origins,
+        "unreachable_dest_zones": unreachable_dests,
+        "dropped_production_trips": round(dropped_prod, 2),
+        "dropped_attraction_trips": round(dropped_attr, 2),
     }
+    if has_unreachable:
+        report["warning"] = (
+            f"disconnected zones excluded from gravity distribution (origins={unreachable_origins}, "
+            f"dests={unreachable_dests}); fix connectors before trusting demand totals"
+        )
     return omx, report
 
 
@@ -265,8 +285,10 @@ def run_four_step(
     max_iter: int = 100,
     rel_gap_tol: float = 1e-3,
     one_way: bool = False,
+    feedback_iters: int = 3,
+    feedback_tol_min: float = 0.05,
 ) -> dict[str, Any]:
-    """End-to-end 4-step in-process pipeline: Clean Network -> SQLite Project -> Trip Gen -> Skim -> Gravity -> OMX -> BFW UE."""
+    """End-to-end 4-step in-process pipeline with MSA congested-skim feedback loop."""
     bundle = load_network(network_source, taz_source=taz_source, one_way=one_way)
     clean_report = None
     if clean_network:
@@ -285,41 +307,60 @@ def run_four_step(
         if bundle.zones:
             z_ids, P, A, gen_rep = generate_trip_ends(bundle.zones)
         else:
-            # Fallback when network has node-level zones (e.g., TNTP)
             synth_zones = [
                 ZoneRecord(zone_id=nid, cx=n.x, cy=n.y, area_km2=1.0, land_use="mixed")
                 for nid, n in sorted(bundle.nodes.items())
             ]
             z_ids, P, A, gen_rep = generate_trip_ends(synth_zones)
 
-        skim_ff = compute_skim_matrix(graph, z_ids)
-        omx, grav_rep = run_gravity_model(z_ids, P, A, skim_ff, gamma=gamma)
+        skim_cur = compute_skim_matrix(graph, z_ids)
+        n_fb = max(1, int(feedback_iters))
+        fb_diff = 0.0
+        fb_done = 0
+        omx = None
+        grav_rep: dict[str, Any] = {}
+        assign_res: dict[str, Any] = {}
+        skim_cong = skim_cur
+
+        for fb in range(1, n_fb + 1):
+            fb_done = fb
+            omx, grav_rep = run_gravity_model(z_ids, P, A, skim_cur, gamma=gamma)
+            assign_res = assign_project(
+                proj,
+                omx,
+                matrix_name="trips",
+                method=method,
+                max_iter=max_iter,
+                rel_gap_tol=rel_gap_tol,
+                save_run_name=f"four_step_{method}" if fb == n_fb else None,
+            )
+            skim_cong = compute_skim_matrix(graph, z_ids, edge_flows=assign_res["edge_flows"])
+            valid_mask = (skim_cur < 900.0) & (skim_cong < 900.0)
+            fb_diff = float(np.max(np.abs(skim_cong[valid_mask] - skim_cur[valid_mask]))) if np.any(valid_mask) else 0.0
+            if fb_diff <= float(feedback_tol_min) or fb == n_fb:
+                if fb < n_fb:
+                    assign_res["run_id"] = proj.save_assignment_result(f"four_step_{method}", assign_res)
+                break
+            # MSA feedback damping for skim consistency
+            w = 1.0 / (fb + 1.0)
+            skim_cur = (1.0 - w) * skim_cur + w * skim_cong
+
+        assert omx is not None
+        omx.add_matrix("skim_congested", skim_cong, attrs={"units": "minutes"})
         omx_saved = omx.save(omx_out) if omx_out else None
 
-        assign_res = assign_project(
-            proj,
-            omx,
-            matrix_name="trips",
-            method=method,
-            max_iter=max_iter,
-            rel_gap_tol=rel_gap_tol,
-            save_run_name=f"four_step_{method}",
-        )
-        skim_cong = compute_skim_matrix(graph, z_ids, edge_flows=assign_res["edge_flows"])
-        omx.add_matrix("skim_congested", skim_cong, attrs={"units": "minutes"})
-        if omx_out:
-            omx_saved = omx.save(omx_out)
-
     return {
-        "ok": bool(grav_rep["ok"] and assign_res["ok"]),
+        "ok": bool(grav_rep.get("ok") and assign_res.get("ok")),
         "clean_network": clean_report,
         "project": {**imp, "topology_ok": topo["ok"]},
         "trip_generation": gen_rep,
         "gravity": grav_rep,
+        "feedback_iterations": fb_done,
+        "feedback_max_skim_diff_min": round(fb_diff, 4),
         "omx": omx_saved or omx.summary(),
         "assignment": {
             k: v for k, v in assign_res.items()
-            if k not in ("arc_flows", "edge_flows", "link_records")
+            if k not in ("arc_flows", "edge_flows", "arc_costs", "link_records")
         },
         "mean_congested_skim_min": round(float(np.mean(skim_cong[skim_cong < 900.0])) if np.any(skim_cong < 900.0) else 0.0, 3),
     }

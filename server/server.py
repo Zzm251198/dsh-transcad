@@ -187,7 +187,15 @@ def tool_call_tool(args: dict[str, Any]) -> dict[str, Any]:
     tool = TOOL_INDEX.get(name) or TOOL_INDEX.get("tc_" + name)
     if tool is None:
         return fail(GisdkError("tc_call_tool", f"unknown tool: {name}", kind_override="undefined_function"))
-    return tool["handler"](inner_args)
+    _ok, payload = invoke_handler_safely(
+        tool["handler"],
+        inner_args,
+        tool_name=tool["name"],
+        tier=tool.get("tier"),
+        gisdk_error_cls=GisdkError,
+        fail_fn=fail,
+    )
+    return payload
 
 
 DISCOVERY_META_TOOLS: list[dict[str, Any]] = [
@@ -240,10 +248,14 @@ ALL_CALLABLE_INDEX: dict[str, dict[str, Any]] = {**TOOL_INDEX, **{t["name"]: t f
 # ---------------------------------------------------------------------------
 
 
+_PROTO_STDOUT = None
+
+
 def _write(message: dict[str, Any]) -> None:
     data = _strict_dumps(message)
-    sys.stdout.write(data + "\n")
-    sys.stdout.flush()
+    out_stream = _PROTO_STDOUT if _PROTO_STDOUT is not None else sys.stdout
+    out_stream.write(data + "\n")
+    out_stream.flush()
 
 
 def _error(msg_id: Any, code: int, message: str) -> None:
@@ -323,11 +335,16 @@ def handle(request: dict[str, Any]) -> None:
 
 
 def main() -> int:
+    global _PROTO_STDOUT
     for stream, kwargs in ((sys.stdin, {"errors": "replace"}), (sys.stdout, {"errors": "replace"})):
         try:
             stream.reconfigure(encoding="utf-8", **kwargs)  # type: ignore[attr-defined]
         except Exception:
             pass
+    orig_stdout = sys.stdout
+    _PROTO_STDOUT = orig_stdout
+    # Route accidental bare print() from any library/thread to stderr while JSON-RPC uses _PROTO_STDOUT
+    sys.stdout = sys.stderr
     if pythoncom is not None:
         pythoncom.CoInitialize()
     try:
@@ -346,6 +363,8 @@ def main() -> int:
                 continue
             handle(request)
     finally:
+        sys.stdout = orig_stdout
+        _PROTO_STDOUT = None
         if pythoncom is not None:
             try:
                 pythoncom.CoUninitialize()
