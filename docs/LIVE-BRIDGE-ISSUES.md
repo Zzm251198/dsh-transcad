@@ -89,3 +89,55 @@
 | 6. `tc_matrix_create` 突破 8 区上限 | 12×12 矩阵（ID `1..12`） | — | `method="CreateMatrixFromView"`, `cells_written=144`, `readback_ok=true` | **PASS** |
 | 7. `tc_plan_run` 端到端闭环 | `Roads.dbd` + 回读 OMX | `123 ms`（99+13+11） | `s1_import_dbd(tc_project)` → `s2_assign(project, bfw, directional_bpr=True, total_flow=883.0)` → `s3_export_flows(17 links CSV+GeoJSON)` 全绿 | **PASS** |
 | 8. `tc_status` STA 状态探针 | 实时 COM 连接 | — | `connected=true, com_sta_thread=true, com_sta_active=true, build=6030` | **PASS** |
+
+---
+
+## 三、2026-12-17 全功能实机任务驱动联调与新发现卡点（`dsh-transcad v0.31.1`）
+
+- **实机环境**：Windows（用户 `ZZ`, `elevated=false`） + TransCAD 6.0 Full Build `6030` (`TransCAD.AutomationServer`) + Python `3.11.9` (`pywin32`, `pillow`, `numpy`, `scipy`)
+- **联调范围**：覆盖安全默认（`safe_mode` / `strict_workdir`）、4 工具搜索发现模式、54 工具会话/宏编译、地图/图层/像素差分/文字叠加/GUI 截图与弹窗看门狗、路网与逆时针面导入/重命名/导出重写/区域绘制/最短路径、`FFB` 表导出与动态多 Core 矩阵、`tc_project` 双向桥接与四阶段/BFW/异步 DTA/Select-Link、`tc_plan_run` 断点续跑缓存、地理配准/光栅追踪及 `dsh-transcad deliver` 三态交付门禁，共计 **6 大组 62 项实机检查**，外加 `doctor` 与 `server/selftest.py`。
+
+### 新发现并修复的实机卡点（2 项）
+
+#### 卡点 7（`AR-07`）：`server/selftest.py` 在默认安全沙箱与真实本机路径下失效且假绿返回 `exit 0`（已修复）
+- **触发路径**：`python -X utf8 server/selftest.py`
+- **实机现象**：
+  1. 硬编码不存在的 `../_sandbox/transcad-data/DISPLAY.MAP`，并硬编码 `"map": "U.S. Counties"`（未用 `$map`）；
+  2. 在 P0-B 默认启用 `strict_workdir=True` 后触发 `SANDBOX_VIOLATION` 且在仓库根 `.transcad-runs/` 写下脏 journal；
+  3. 即便 `plan isError: True`，进程仍返回退出码 `0`。
+- **修复方案**（[selftest.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/server/selftest.py)）：
+  - 自动发现本机真实 `.map`（支持 `TRANSCAD_SELFTEST_MAP` 覆盖，默认优先 `NESOUTH.MAP` / `BESTROUT.MAP`）；
+  - 为自检创建隔离临时 `TRANSCAD_WORKDIR` 并将底图目录写入 `TRANSCAD_ALLOWED_READ_DIRS`；
+  - 改用 `"map": "$map"` 并在末尾执行 `close_all_maps` 清理窗口、`finally` 清理临时目录；
+  - 任意步骤或自检失败严格 `return 1`。
+- **实机复测**：`python -X utf8 server/selftest.py` 返回 **`exit 0`**，`NESOUTH.MAP` 5 步（`search/units/open/render/close`）全绿（`render` 经 `file_exists` / `min_colors` / `non_blank_ratio` / `min_size` 校验通过）。
+
+#### 卡点 8（`AR-08`）：删除临时 `WORKDIR\_trcad_ui\tclib*.dbd` 永久毒化常驻 `tcw.exe` 句柄表，导致此后任意 `ImportShapefile` 报 `is already in use`（已彻底根治）
+- **触发路径**：首轮 62 项实机验证全绿后清理临时工作目录（`shutil.rmtree(workdir)`），在不重启 `tcw.exe` 的情况下立即执行第二轮验证或任意新路径的 `ImportShapefile`。
+- **实机报错**（即使目标 `.dbd` 为全新不存在路径、且 `GetMapNames()` / `GetViewNames()` / `GetLayerNames()` 均返回 `None`）：
+  ```text
+  GisdkError: ImportShapefile: File C:\Users\ZZ\AppData\Local\Temp\...\live_net_Arterial.dbd is already in use.
+  ```
+- **现场二分取证（定位到单个目录）**：
+  - 逐项排查 `open_map` / `add_layer` / `close_all_maps` / `export_ffb` / `matrix_create` / `import_dbd` / `save_map` / `rename_layer` / `export_shp` / `route_between` / `draw_features` / `area_draw` / `export_mtx` / `import_mtx` 均正常（`import_ok=True`）；
+  - 拆分临时目录删除阶段后实测精确复现：
+    - 删除 `_dbd_bridge` → `import_ok=True`
+    - 删除 `.mtx` / `.omx` / `.sqlite` → `import_ok=True`
+    - **删除 `_trcad_ui`（正在被 `tcw.exe` 缓存的 `tclib*.dbd`）** → **`import_ok=False`（立即永久报错 `File <brand-new>.dbd is already in use.`，直至重启 `tcw.exe`）**！
+- **关联次生缺陷**：
+  1. `server/tools/plan.py` 原先不仅将 `UI_DIR` 放进易被清理的 `WORKDIR\_trcad_ui`，还在 `tool_macro_build` 中删除旧 `tclib*.dbd`，且因默认路径 `tc_lib.dbd` 与编译名 `tclib<ts>.dbd` 不一致导致每次新进程均重复编译；
+  2. `server/tools/map_layers.py`（1035/1105 行）与 `server/tools/matrix.py`（614 行）通过值导入 `from server.tools.plan import UI_DB`，重编译后拿到仍是过期路径。
+- **修复方案**（[plan.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/server/tools/plan.py) + [map_layers.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/server/tools/map_layers.py) + [matrix.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/server/tools/matrix.py) + [modeling.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/server/tools/modeling.py)）：
+  1. 新增 `_ui_cache_dir()`，将编译后的 GISDK UI 数据库迁至独立于 `WORKDIR` 的持久化缓存目录（Windows 默认 `%LOCALAPPDATA%\dsh-transcad\ui_cache`，POSIX 默认 `$XDG_CACHE_HOME/dsh-transcad/ui_cache`，支持 `TRANSCAD_UI_CACHE_DIR` 覆盖）；
+  2. 以 `gisdk/tc_lib.rsc` 内容 SHA-256 前 8 位命名（如 `tclibf04c8ca6.dbd`），跨进程/跨工作目录零编译复用，绝不在 `tcw.exe` 存活期间删除旧 `.dbd`；
+  3. 新增 `rebuild_macro_db()` 供 `"couldn't find macro"` 自动重试路径使用，彻底消除各工具模块对 `UI_DB` 的过期值导入；
+  4. 新增单测 `test_ar08_ui_cache_persists_outside_workdir_and_reuses_content_hash`（[test_com_bridge_mock.py](file:///c:/Users/ZZ/Desktop/插件/dsh-transcad/test/test_com_bridge_mock.py)）。
+
+### 全功能实机验收结果（同一 `tcw.exe` 进程连续不重启 4 步一气呵成，总耗时 34s，全部 `exit 0`）
+
+| 验收批次 | 检查项数 | 关键实测证据 | 结论 |
+| --- | --- | --- | --- |
+| `node bin/dsh-transcad.mjs doctor` | CLI 诊断 | `TransCAD 6.0`, `TransCAD.AutomationServer`, `user=ZZ elevated=false`, `54 tools`, `25` 项已验 GISDK | **PASS (`exit 0`)** |
+| `python -X utf8 server/selftest.py` | 5 步自检 | `NESOUTH.MAP` 5/5 步全绿（`render 104ms`），随后删除临时 `WORKDIR` | **PASS (`exit 0`)** |
+| 6 组全功能实机联调 **Run 1** | **62 / 62** | 覆盖 G1 安全与搜索发现(17) / G2 地图渲染与像素差分(17) / G3 几何绘制与路径(7) / G4 FFB 与动态矩阵(5) / G5 双向桥接与建模引擎(11) / G6 计划续跑、地理辅助与 `deliver` 门禁(5)；随后 `shutil.rmtree(workdir)` | **PASS (`exit 0`)** |
+| 6 组全功能实机联调 **Run 2**（不重启 `tcw.exe`） | **62 / 62** | 复用持久化 `ui_cache\tclibf04c8ca6.dbd`，`dismissed_total=0`，`tc_draw_network`/`tc_draw_features`（逆时针面自动转顺时针）/ `tc_area_draw` / `tc_route_between`（22 路段 95.30 mi）/ `export_mtx↔import_mtx`（`[10,20,105,999]`×`[Car,Truck]`, `diff=0.0`）/ `tc_plan_run`（5/5 SHA-256 缓存命中）/ `deliver`（`exit 0`）全部一次全绿 | **PASS (`exit 0`)** |
