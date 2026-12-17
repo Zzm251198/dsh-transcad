@@ -26,7 +26,11 @@ import os
 import sys
 
 import numpy as np
-from PIL import Image, ImageDraw
+try:
+    from PIL import Image, ImageDraw
+except ImportError:
+    Image = None
+    ImageDraw = None
 
 
 from types import SimpleNamespace
@@ -1437,6 +1441,11 @@ def draw_overlay(args, lines, records):
         meta = json.load(fh)
     b = meta["bounds"]
     width, height = meta["pixel_size"]
+    if Image is None or ImageDraw is None:
+        raise RuntimeError(
+            "Rendering overlay PNG requires Pillow ('pillow>=10.0'). "
+            "Install via: pip install -r requirements.txt"
+        )
     canvas = Image.open(args.base).convert("RGB").resize((width, height))
     draw = ImageDraw.Draw(canvas)
     vmax = max([r["VC"] for r in records] or [1.0]) or 1.0

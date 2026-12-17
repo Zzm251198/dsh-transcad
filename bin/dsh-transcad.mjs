@@ -186,7 +186,7 @@ async function doctor() {
     if (ok || candidate === layout.python) line(candidate, ok);
   }
   const pyOk = probePython(layout.python);
-  check("selected python", Boolean(layout.python) && pyOk, `${layout.python}${pyOk ? "" : " (cannot import pywin32 + PIL)"}`);
+  check("selected python", Boolean(layout.python) && pyOk, `${layout.python}${pyOk ? "" : " (cannot import pywin32 + PIL + numpy)"}`);
 
   process.stdout.write("\nfiles\n");
   for (const file of [layout.serverPath, layout.skillFile, layout.macroLibrary, layout.coverageFile, layout.deliverPath]) {
@@ -299,15 +299,19 @@ function install() {
   const candidate = flag("--python") || layout.python;
   line("interpreter", true, candidate);
   const before = probePython(candidate);
-  line("pywin32 + Pillow importable", before);
+  line("pywin32 + Pillow + numpy importable", before);
   if (!before && args.includes("--pip")) {
-    process.stdout.write(`\npip install pywin32 pillow into ${candidate}\n`);
-    const res = run(candidate, ["-m", "pip", "install", "--upgrade", "pywin32", "pillow"], { stdio: "inherit" });
+    const reqFile = path.join(PKG_ROOT, "requirements.txt");
+    const pipArgs = exists(reqFile)
+      ? ["-m", "pip", "install", "--upgrade", "-r", reqFile]
+      : ["-m", "pip", "install", "--upgrade", "pywin32", "pillow", "numpy"];
+    process.stdout.write(`\npip install (${exists(reqFile) ? "-r requirements.txt" : "pywin32 pillow numpy"}) into ${candidate}\n`);
+    const res = run(candidate, pipArgs, { stdio: "inherit" });
     if (res.status !== 0) {
       line("pip install", false, `exit ${res.status}`);
       return 1;
     }
-    line("pywin32 + Pillow importable", probePython(candidate, { timeout: 15000 }));
+    line("pywin32 + Pillow + numpy importable", probePython(candidate, { timeout: 15000 }));
   }
   const cfg = readConfig() || {};
   cfg.python = candidate;

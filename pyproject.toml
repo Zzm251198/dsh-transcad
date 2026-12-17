@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dsh-transcad"
+version = "0.31.1"
+description = "Cross-host MCP automation plugin and AequilibraE/GMNS-aligned transport modeling backend for TransCAD 6.0"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [{ name = "YG" }]
+keywords = ["transcad", "gisdk", "mcp", "transport-modeling", "traffic-assignment", "gmns", "omx"]
+dependencies = [
+    "numpy>=1.24",
+    "pillow>=10.0",
+]
+
+[project.optional-dependencies]
+windows = [
+    "pywin32>=306; platform_system == 'Windows'",
+]
+perf = [
+    "scipy>=1.10",
+]
+omx = [
+    "h5py>=3.8",
+]
+dev = [
+    "pytest>=8.0",
+]
+all = [
+    "pywin32>=306; platform_system == 'Windows'",
+    "scipy>=1.10",
+    "h5py>=3.8",
+]
+
+[project.urls]
+Homepage = "https://github.com/Zzm251198/dsh-transcad"
+Repository = "https://github.com/Zzm251198/dsh-transcad"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["engine*", "server*"]
+exclude = ["test*", "datasets*", "docs*", "examples*"]

@@ -10,7 +10,17 @@ import sys
 import time
 from typing import Any
 
-from server.context import OUTPUT_KINDS, REPO_ROOT as PKG_ROOT, VERSION, WORKDIR, resolve_path, strict_workdir_enabled
+from server.context import (
+    OUTPUT_KINDS,
+    REPO_ROOT as PKG_ROOT,
+    VERSION,
+    WORKDIR,
+    allowed_dirs,
+    allowed_read_dirs,
+    get_workdir,
+    resolve_path,
+    strict_workdir_enabled,
+)
 from server.driver.com import (
     DRIVER,
     ERROR_HINTS,
@@ -52,6 +62,11 @@ from server.driver.ui import (
 from server.registry import A, DEFAULT_REGISTRY, N, O, S, discovery_mode as _discovery_mode, safe_mode_enabled
 
 
+def _has_module(name: str) -> bool:
+    import importlib.util
+    return importlib.util.find_spec(name) is not None
+
+
 @DEFAULT_REGISTRY.tool(
     'tc_status',
     "Report the TransCAD connection: automation ProgID, executable, version, every open map (from GetMapNames), current layers, search path, units and the workspace that relative paths resolve against. Call this first in a session.",
@@ -71,6 +86,9 @@ def tool_status(args: dict[str, Any]) -> dict[str, Any]:
         "com": {
             "pywin32": win32 is not None,
             "pillow": Image is not None,
+            "numpy": _has_module("numpy"),
+            "scipy": _has_module("scipy"),
+            "h5py": _has_module("h5py"),
             "python": sys.version.split()[0],
             "error": _COM_IMPORT_ERROR or None,
         },
@@ -112,7 +130,9 @@ def tool_status(args: dict[str, Any]) -> dict[str, Any]:
         out["maps_error"] = names.as_dict()
     out["search_path"] = DRIVER.search_path
     out["units"] = DRIVER.units
-    out["workdir"] = WORKDIR
+    out["workdir"] = get_workdir()
+    out["allowed_dirs"] = allowed_dirs()
+    out["allowed_read_dirs"] = allowed_read_dirs()
     return out
 
 
@@ -252,7 +272,7 @@ def tool_set_units(args: dict[str, Any]) -> dict[str, Any]:
 
 @DEFAULT_REGISTRY.tool(
     'tc_functions',
-    "Serve the swept GISDK coverage matrix (92 names, produced offline by the resource compiler): per function it reports whether this build has it, the arity it wants, and a status - ready (a tool wraps it and it was verified), macro (measured inside a macro, no tool yet), blocked (measured negative), untested (compiles, never called) or undefined. Filter by status or by exact name.",
+    "Serve the swept GISDK coverage matrix (93 names, produced offline by the resource compiler): per function it reports whether this build has it, the arity it wants, and a status - ready (a tool wraps it and it was verified), macro (measured inside a macro, no tool yet), blocked (measured negative), untested (compiles, never called) or undefined. Filter by status or by exact name.",
     {
             "type": "object",
             "properties": {

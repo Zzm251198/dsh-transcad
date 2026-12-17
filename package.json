@@ -34,6 +34,7 @@
     "@deepseek-ai/dsh-mcp-client": ">=0.2.0-rc.1 <0.3.0-0"
   },
   "files": [
+    "LICENSE",
     ".antigravity-plugin/",
     ".codex-plugin/",
     ".mcp.json",
@@ -49,6 +50,8 @@
     "gisdk/tc_lib.rsc",
     "docs/coverage.json",
     "cordis.patch.yml",
+    "pyproject.toml",
+    "requirements.txt",
     "README.md",
     "!**/__pycache__",
     "!**/*.pyc",
@@ -60,6 +63,8 @@
     "test:py": "python -m unittest discover -s test -p \"test_*.py\" -v",
     "test:regression": "node --test test/planner-regression.test.mjs",
     "test:serve": "node test/serve-handshake.mjs full && node test/serve-handshake.mjs search",
+    "sync:check": "python scripts/sync_metadata.py --check",
+    "sync:write": "python scripts/sync_metadata.py --write",
     "deliver": "node bin/dsh-transcad.mjs deliver",
     "prepublishOnly": "npm test"
   },

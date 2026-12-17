@@ -1,0 +1,8 @@
+# Core runtime dependencies for dsh-transcad (matches pyproject.toml)
+numpy>=1.24
+pillow>=10.0
+pywin32>=306; platform_system == "Windows"
+
+# Optional performance / storage extras (auto-detected with zero-dependency fallbacks):
+# scipy>=1.10   # C-kernel csgraph Dijkstra for large-network BFW/UE acceleration
+# h5py>=3.8     # Native HDF5 OMX v0.2 backend (falls back to pure ZIP-NPY OMX)

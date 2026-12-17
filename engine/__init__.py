@@ -22,6 +22,14 @@ Core layers:
 9. `taz` (`engine.taz`) & `pipeline` (`engine.pipeline`): Pure in-process TAZ cutting/editing
    and TAZ-OD-Fratar-BFW/UE analysis engines.
 """
+try:
+    import numpy as _np  # noqa: F401
+except ImportError as _exc:
+    raise ImportError(
+        "dsh-transcad transport engine requires 'numpy>=1.24'. "
+        "Install dependencies via: pip install -r requirements.txt (or pip install -e .)"
+    ) from _exc
+
 from .assignment import SUPPORTED_METHODS, TrafficAssignment, assign_project, backend_info
 from .demand import (
     DEFAULT_LAND_USE_RATES,
