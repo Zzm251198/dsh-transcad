@@ -382,6 +382,16 @@ class CSRGraph:
             + self.edge_t0 * self.edge_alpha * self.edge_cap / (self.edge_beta + 1.0) * np.power(r, self.edge_beta + 1.0)
         ))
 
+    def beckmann_objective_unit(self, unit_flow: np.ndarray) -> float:
+        """Exact Beckmann potential (in seconds) over BPR units (supports both standard & directional BPR)."""
+        x_u = np.maximum(unit_flow, 0.0)
+        t0 = self.bpr_t0 if self.directional_bpr else self.edge_t0
+        cap = self.bpr_cap if self.directional_bpr else self.edge_cap
+        alpha = self.bpr_alpha if self.directional_bpr else self.edge_alpha
+        beta = self.bpr_beta if self.directional_bpr else self.edge_beta
+        r = x_u / cap
+        return float(np.sum(t0 * x_u + t0 * alpha * cap / (beta + 1.0) * np.power(r, beta + 1.0)))
+
     def _slot_costs_and_arcs(self, arc_costs: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         slot_best_arc = self.slot_primary_arc
         slot_costs = arc_costs[slot_best_arc]

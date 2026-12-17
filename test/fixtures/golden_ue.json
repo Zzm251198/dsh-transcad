@@ -1,0 +1,80 @@
+{
+  "schema_version": "1.0.0",
+  "source": "bstabler/TransportationNetworks (Hillel Bar-Gera best-known solutions, AEC < 1e-15)",
+  "cases": {
+    "01_sioux_falls": {
+      "network_name": "Sioux Falls",
+      "nodes": 24,
+      "links": 76,
+      "first_thru_node": 1,
+      "one_way": true,
+      "literature_beckmann_objective_min": 4231335.287107,
+      "dataset_ref_beckmann_objective_min": 4231335.285868,
+      "solver": {
+        "method": "bfw",
+        "max_iter": 300,
+        "rel_gap_tol": 1e-6
+      },
+      "tolerances": {
+        "max_rel_beckmann_error": 1e-5,
+        "max_rel_gap": 2e-5,
+        "max_link_linf_flow_error": 35.0,
+        "max_link_mean_abs_error": 5.0
+      },
+      "key_links": {
+        "SF_15_10": { "ref_flow": 23192.2834, "abs_tol": 35.0 },
+        "SF_10_15": { "ref_flow": 23125.7973, "abs_tol": 35.0 },
+        "SF_10_9": { "ref_flow": 21814.0761, "abs_tol": 35.0 },
+        "SF_9_10": { "ref_flow": 21744.0761, "abs_tol": 35.0 },
+        "SF_19_15": { "ref_flow": 19116.7243, "abs_tol": 35.0 },
+        "SF_6_8": { "ref_flow": 12492.9254, "abs_tol": 35.0 },
+        "SF_1_2": { "ref_flow": 4494.6576, "abs_tol": 20.0 }
+      }
+    },
+    "02_anaheim": {
+      "network_name": "Anaheim",
+      "nodes": 416,
+      "links": 914,
+      "first_thru_node": 39,
+      "one_way": true,
+      "dataset_ref_beckmann_objective_min": 1286032.171242,
+      "solver": {
+        "method": "bfw",
+        "max_iter": 250,
+        "rel_gap_tol": 1e-5
+      },
+      "tolerances": {
+        "max_rel_beckmann_error": 1e-4,
+        "max_rel_gap": 2e-5,
+        "max_link_linf_flow_error": 250.0,
+        "max_link_mean_abs_error": 15.0
+      },
+      "key_links": {
+        "AN_62_2": { "ref_flow": 13602.2, "abs_tol": 25.0 },
+        "AN_63_62": { "ref_flow": 13602.2, "abs_tol": 25.0 },
+        "AN_4_233": { "ref_flow": 12173.8, "abs_tol": 25.0 },
+        "AN_233_232": { "ref_flow": 12173.8, "abs_tol": 25.0 },
+        "AN_145_144": { "ref_flow": 10380.8024, "abs_tol": 150.0 },
+        "AN_2_87": { "ref_flow": 9662.5, "abs_tol": 25.0 },
+        "AN_1_117": { "ref_flow": 7074.9, "abs_tol": 25.0 }
+      }
+    }
+  },
+  "synthetic_perf_budget": {
+    "grid_side": 45,
+    "expected_nodes": 2025,
+    "expected_arcs": 7920,
+    "zone_coords_1d": [4, 15, 29, 40],
+    "trips_per_od": 260.0,
+    "scipy_budget": {
+      "max_iter": 40,
+      "rel_gap_tol": 5e-3,
+      "max_elapsed_ms": 10000.0
+    },
+    "python_csr_budget": {
+      "max_iter": 25,
+      "rel_gap_tol": 5e-3,
+      "max_elapsed_ms": 15000.0
+    }
+  }
+}

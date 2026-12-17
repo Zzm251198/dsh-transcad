@@ -103,8 +103,9 @@ test("Gate 1: Human planner dataset (datasets/taz-od-v1) TAZ fidelity & OD-UE ac
   }
 });
 
-test("Gate 2: Fitted BPR curves & learned_scorers.json offline accuracy non-regression", () => {
-  // Read-only evaluation of committed profiles/learned_scorers.json against datasets/param-fitting-v1
+test("Gate 2: Fitted BPR curves (live 5-fold CV) & learned_scorers.json (live LOCO) generalization non-regression", () => {
+  // Recomputes BPR 5-fold CV (3-fold LOO for Bridge n=3) and edge/node Leave-One-Case-Out (LOCO)
+  // generalization metrics live from datasets/param-fitting-v1 rather than trusting static JSON fields.
   const pyCode = `
 import json, os, sys
 import numpy as np
@@ -116,63 +117,122 @@ bpr_rows = json.load(open(${JSON.stringify(path.join(PARAM_DATASET, "bpr_samples
 edge_rows = json.load(open(${JSON.stringify(path.join(PARAM_DATASET, "edge_features.json"))}, encoding="utf-8"))
 node_rows = json.load(open(${JSON.stringify(path.join(PARAM_DATASET, "node_features.json"))}, encoding="utf-8"))
 
-# 1. Verify committed fitted_bpr_by_class on all 184 samples
+# 1. Verify committed fitted_bpr_by_class (in-sample) AND live K-fold out-of-sample CV RMSE/MAPE
 fbpr = scorers["fitted_bpr_by_class"]
-all_y, all_pred = [], []
-by_cls = {}
+all_y, all_pred, all_cv_pred = [], [], []
+by_cls_rows = {}
 for row in bpr_rows:
-    cls, t0, vc, y = str(row[1]), float(row[3]), float(row[5]), float(row[6])
-    a, b = fbpr[cls]["alpha"], fbpr[cls]["beta"]
-    p = float(fp.bpr_predict(np.array([t0]), np.array([vc]), a, b)[0])
-    all_y.append(y); all_pred.append(p)
-    by_cls.setdefault(cls, []).append((y, p))
-all_y = np.array(all_y); all_pred = np.array(all_pred)
-overall_rmse = float(np.sqrt(np.mean((all_pred - all_y) ** 2)))
-overall_mape = float(np.mean(np.abs(all_pred - all_y) / np.maximum(all_y, 1e-9)) * 100.0)
-cls_mape = {
-    k: float(np.mean([abs(p - y) / max(y, 1e-9) for y, p in v]) * 100.0)
-    for k, v in by_cls.items()
-}
+    by_cls_rows.setdefault(str(row[1]), []).append(row)
 
-# 2. Verify committed edge classifier on 123 edges
+cls_mape = {}
+cls_cv_rmse = {}
+cls_sample_n = {}
+for rcls, rows in by_cls_rows.items():
+    t0 = np.array([float(r[3]) for r in rows], dtype=np.float64)
+    vc = np.array([float(r[5]) for r in rows], dtype=np.float64)
+    y = np.array([float(r[6]) for r in rows], dtype=np.float64)
+    a, b = fbpr[rcls]["alpha"], fbpr[rcls]["beta"]
+    p_in = fp.bpr_predict(t0, vc, a, b)
+    cls_mape[rcls] = float(np.mean(np.abs(p_in - y) / np.maximum(y, 1e-9)) * 100.0)
+    cls_sample_n[rcls] = len(rows)
+
+    # Live K-fold cross-validation (5-fold; LOO when n < 5 such as Bridge n=3)
+    n = len(rows)
+    folds = min(5, n)
+    p_cv = np.zeros(n, dtype=np.float64)
+    for fi in range(folds):
+        vm = (np.arange(n) % folds) == fi
+        ca, cb = fp.fit_bpr_class(t0[~vm], vc[~vm], y[~vm])
+        p_cv[vm] = fp.bpr_predict(t0[vm], vc[vm], ca, cb)
+    cls_cv_rmse[rcls] = float(np.sqrt(np.mean((p_cv - y) ** 2)))
+    all_y.extend(y.tolist())
+    all_pred.extend(p_in.tolist())
+    all_cv_pred.extend(p_cv.tolist())
+
+all_y_a = np.array(all_y)
+all_pred_a = np.array(all_pred)
+all_cv_a = np.array(all_cv_pred)
+overall_rmse = float(np.sqrt(np.mean((all_pred_a - all_y_a) ** 2)))
+overall_mape = float(np.mean(np.abs(all_pred_a - all_y_a) / np.maximum(all_y_a, 1e-9)) * 100.0)
+overall_cv_rmse = float(np.sqrt(np.mean((all_cv_a - all_y_a) ** 2)))
+overall_cv_mape = float(np.mean(np.abs(all_cv_a - all_y_a) / np.maximum(all_y_a, 1e-9)) * 100.0)
+
+# 2. Live Leave-One-Case-Out (LOCO) validation for edge boundary classifier (123 edges)
+edge_cases = [str(r[0]) for r in edge_rows]
 X_e = np.array([[float(v) for v in r[1:9]] for r in edge_rows], dtype=np.float64)
 y_e = np.array([int(r[9]) for r in edge_rows], dtype=np.int64)
 e_prob = fp.predict_logistic_prob(X_e, scorers["edge_boundary_classifier"])
 e_m = fp.cls_metrics(y_e, (e_prob >= 0.5).astype(int), e_prob)
 
-# 3. Verify committed connector node scorer (with expressway hard shield) on 74 nodes
+loco_e_probs = np.zeros(len(y_e), dtype=np.float64)
+for cid in sorted(set(edge_cases)):
+    vm = np.array([c == cid for c in edge_cases])
+    m_sub = fp.fit_logistic_l2(X_e[~vm], y_e[~vm], l2=0.1, lr=0.25, epochs=1500)
+    loco_e_probs[vm] = fp.predict_logistic_prob(X_e[vm], m_sub)
+e_loco_live = fp.cls_metrics(y_e, (loco_e_probs >= 0.5).astype(int), loco_e_probs)
+
+# 3. Live Leave-One-Case-Out (LOCO) validation for shielded connector node scorer (74 nodes)
+node_cases = [str(r[0]) for r in node_rows]
 X_n = np.array([[float(v) for v in r[1:6]] for r in node_rows], dtype=np.float64)
 y_n = np.array([int(r[6]) for r in node_rows], dtype=np.int64)
 exp_f = X_n[:, 4].astype(int)
 n_mod = scorers["connector_node_scorer"]
-n_prob = fp.predict_logistic_prob(X_n, n_mod, hard_shield_col=4, hard_penalty=float(n_mod.get("expressway_hard_penalty", -100.0)))
+hard_pen = float(n_mod.get("expressway_hard_penalty", -100.0))
+n_prob = fp.predict_logistic_prob(X_n, n_mod, hard_shield_col=4, hard_penalty=hard_pen)
 n_m = fp.cls_metrics(y_n, (n_prob >= 0.5).astype(int), n_prob, exp_flag=exp_f)
+
+loco_n_probs = np.zeros(len(y_n), dtype=np.float64)
+for cid in sorted(set(node_cases)):
+    vm = np.array([c == cid for c in node_cases])
+    m_sub = fp.fit_logistic_l2(X_n[~vm], y_n[~vm], l2=0.1, lr=0.25, epochs=1500)
+    loco_n_probs[vm] = fp.predict_logistic_prob(X_n[vm], m_sub, hard_shield_col=4, hard_penalty=hard_pen)
+n_loco_live = fp.cls_metrics(y_n, (loco_n_probs >= 0.5).astype(int), loco_n_probs, exp_flag=exp_f)
 
 print(json.dumps({
     "bpr_overall_rmse": round(overall_rmse, 6),
     "bpr_overall_mape": round(overall_mape, 4),
+    "bpr_overall_cv_rmse": round(overall_cv_rmse, 6),
+    "bpr_overall_cv_mape": round(overall_cv_mape, 4),
     "bpr_class_mape": {k: round(v, 4) for k, v in cls_mape.items()},
+    "bpr_class_cv_rmse": {k: round(v, 6) for k, v in cls_cv_rmse.items()},
+    "bpr_class_n": cls_sample_n,
     "edge_train": e_m,
-    "edge_loco": scorers["edge_boundary_classifier"]["loco_metrics"],
+    "edge_loco_live": e_loco_live,
+    "edge_loco_committed": scorers["edge_boundary_classifier"]["loco_metrics"],
     "node_train": n_m,
-    "node_loco": scorers["connector_node_scorer"]["loco_metrics_shielded"],
+    "node_loco_live": n_loco_live,
+    "node_loco_committed": scorers["connector_node_scorer"]["loco_metrics_shielded"],
 }))
 `;
-  const m = runPythonJson(["-c", pyCode], "learned_scorers_gate");
-  assert.ok(m.bpr_overall_rmse <= 0.06, `BPR overall RMSE ${m.bpr_overall_rmse} > 0.06`);
-  assert.ok(m.bpr_overall_mape <= 0.70, `BPR overall MAPE ${m.bpr_overall_mape}% > 0.70%`);
+  const m = runPythonJson(["-c", pyCode], "learned_scorers_gate_live_cv_loco");
+  assert.ok(m.bpr_overall_rmse <= 0.06, `BPR in-sample RMSE ${m.bpr_overall_rmse} > 0.06`);
+  assert.ok(m.bpr_overall_mape <= 0.70, `BPR in-sample MAPE ${m.bpr_overall_mape}% > 0.70%`);
+  // Honest out-of-sample 5-fold CV gates (with Bridge n=3 noted as 3-fold LOO)
+  assert.ok(m.bpr_overall_cv_rmse <= 0.065, `BPR live 5-fold CV RMSE ${m.bpr_overall_cv_rmse} > 0.065`);
+  assert.ok(m.bpr_class_cv_rmse.Arterial <= 0.06, `Arterial 5-fold CV RMSE ${m.bpr_class_cv_rmse.Arterial} > 0.06`);
+  assert.ok(m.bpr_class_cv_rmse.Collector <= 0.095, `Collector 5-fold CV RMSE ${m.bpr_class_cv_rmse.Collector} > 0.095`);
+  assert.ok(m.bpr_class_cv_rmse.Expressway <= 0.04, `Expressway 5-fold CV RMSE ${m.bpr_class_cv_rmse.Expressway} > 0.04`);
   assert.ok(m.bpr_class_mape.Bridge <= 0.5, `Bridge MAPE ${m.bpr_class_mape.Bridge}% > 0.5%`);
   assert.ok(m.bpr_class_mape.Local <= 0.1, `Local MAPE ${m.bpr_class_mape.Local}% > 0.1%`);
 
   assert.ok(m.edge_train.f1 >= 0.95, `Edge train F1 ${m.edge_train.f1} < 0.95`);
   assert.ok(m.edge_train.auc >= 0.99, `Edge train AUC ${m.edge_train.auc} < 0.99`);
-  assert.ok(m.edge_loco.f1 >= 0.80, `Edge LOCO F1 ${m.edge_loco.f1} < 0.80`);
-  assert.ok(m.edge_loco.auc >= 0.93, `Edge LOCO AUC ${m.edge_loco.auc} < 0.93`);
+  // Live recomputed LOCO gates (never trusting static JSON alone)
+  assert.ok(m.edge_loco_live.f1 >= 0.80, `Edge live LOCO F1 ${m.edge_loco_live.f1} < 0.80`);
+  assert.ok(m.edge_loco_live.auc >= 0.93, `Edge live LOCO AUC ${m.edge_loco_live.auc} < 0.93`);
+  assert.ok(
+    Math.abs(m.edge_loco_live.f1 - m.edge_loco_committed.f1) <= 0.01,
+    `Committed edge LOCO F1 (${m.edge_loco_committed.f1}) drifted from live (${m.edge_loco_live.f1})`,
+  );
 
   assert.ok(m.node_train.f1 >= 0.88, `Node train F1 ${m.node_train.f1} < 0.88`);
   assert.equal(m.node_train.expressway_violations, 0, "Node train expressway violations must be 0");
-  assert.ok(m.node_loco.f1 >= 0.82, `Node LOCO F1 ${m.node_loco.f1} < 0.82`);
-  assert.equal(m.node_loco.expressway_violations, 0, "Node LOCO expressway violations must be 0");
+  assert.ok(m.node_loco_live.f1 >= 0.82, `Node live LOCO F1 ${m.node_loco_live.f1} < 0.82`);
+  assert.equal(m.node_loco_live.expressway_violations, 0, "Node live LOCO expressway violations must be 0");
+  assert.ok(
+    Math.abs(m.node_loco_live.f1 - m.node_loco_committed.f1) <= 0.01,
+    `Committed node LOCO F1 (${m.node_loco_committed.f1}) drifted from live (${m.node_loco_live.f1})`,
+  );
 });
 
 test("Gate 3: --profile + --scorer end-to-end compliance on all 3 planner cases", () => {

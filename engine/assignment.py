@@ -134,6 +134,7 @@ class TrafficAssignment:
                 "link_records": [],
                 "total_flow": 0.0,
                 "max_vc": 0.0,
+                "beckmann_objective_min": 0.0,
             }
 
         origin_groups, missing_idx = _prepare_origin_groups(g, od_triples)
@@ -353,6 +354,7 @@ class TrafficAssignment:
                 rec["time_ba_min"] = round(float(time_ba[eidx]) / 60.0, 4)
             link_records.append(rec)
 
+        beckmann_min = round(g.beckmann_objective_unit(g.arc_to_bpr_sum(x_arc)) / 60.0, 6)
         out = {
             "ok": True,
             "method": self.method,
@@ -365,6 +367,7 @@ class TrafficAssignment:
             "disconnected_indices": disconnected,
             "total_flow": round(total_flow, 2),
             "max_vc": round(max_vc, 4),
+            "beckmann_objective_min": beckmann_min,
             "elapsed_ms": round(float(elapsed_ms), 3),
             "arc_flows": x_arc,
             "edge_flows": x_e,
