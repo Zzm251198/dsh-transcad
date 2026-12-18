@@ -16,6 +16,8 @@
 | **P1-B** | `#4` 缺 Golden 数值基线、性能门槛与真泛化 CV 门禁 | `bstabler/TransportationNetworks` Sioux Falls Beckmann 真值（`4,231,335.287107`）+ `AequilibraE` 收敛门槛 + 性能预算 + 实时 CV/LOCO 断言 | **已完成并通过验证** |
 | **P2** | `#2` 提交粒度过粗、缺乏评审/回滚护栏 | Conventional Commits + `modelcontextprotocol/python-sdk` 原子 PR 检查清单（`CONTRIBUTING.md` + `.github/pull_request_template.md`） | **已完成并通过验证** |
 | **Live-E2E** | 真实 TransCAD 6.0 进程全功能驱动验证 | 持久化内容寻址 UI 缓存（`%LOCALAPPDATA%\dsh-transcad\ui_cache`）+ 隔离沙箱自检 | **已完成并通过双轮连续全绿验证（62/62 × 2）** |
+| **Cleanup-Live** | 实机证伪与历史包袱精简（54→53 工具、67→21 宏、4 旧脚本、9 旧日志归档） | 静态交叉引用审计 + 实机证伪 + 动态 SSOT 数值校验（`AR-09`/`AR-10`） | **已完成并通过双轮实机 62/62 + 38 Py + 22 Node 全绿（待用户授权提交）** |
+| **Stress-10R** | 本机真实 TransCAD 6.0 连续 10 轮小区绘制/质心构建/交通分配连贯压测 | 退化连接杆防丢微移（`AR-11`）+ 真实路网渐进端点吸附构面（`AR-12`） | **已完成并通过 10/10 连续实机（11.43s/273 COM/0 弹窗）+ 39 Py + 22 Node 全绿** |
 
 ---
 
@@ -114,51 +116,6 @@
   - `python -m unittest discover -s test -p "test_com_bridge_mock.py" -v`：**6/6 passed**（`exit 0`）；屏蔽 `pythoncom`/`win32com`（`sys.modules[...]=None` 模拟无 `pywin32` 无头环境）独立复跑：**6/6 passed**（`exit 0`）。
   - `python -m unittest discover -s test -p "test_*.py" -v`：**34/34 passed**（`exit 0`）。
   - `python scripts/sync_metadata.py --check`：`exit 0`。
-
----
-
-## P2：原子提交与 PR 治理护栏 + 全量终检（漏洞 #2）— 已关闭
-
-### 借鉴与改动
-- 借鉴 `Conventional Commits` 与 `modelcontextprotocol/python-sdk` PR 检查清单：
-  - 新增 [CONTRIBUTING.md](../CONTRIBUTING.md)：明确 7 类原子 scope（`packaging` / `sandbox` / `ssot` / `com` / `engine` / `planner` / `ci`）、单 PR 生产代码 `~400` 行上限与可独立 `git revert` 原则、不可退化不变量（默认安全/SSOT 零漂移/数值基线不降级）、Tier 1 离线与无头模拟 CI 命令清单，以及 Tier 2 发布前 TransCAD 6.0 实机 Smoke 检查表。
-  - 新增 [.github/pull_request_template.md](../.github/pull_request_template.md)：强制单层 scope 勾选、安全与 `resolve_path(kind="out"|"rw")` 核查、实测命令 + exit code 粘贴位与回滚方案确认。
-  - [test/hosts-and-pack.test.mjs](../test/hosts-and-pack.test.mjs)：新增治理文件契约断言，防止 `CONTRIBUTING.md` 与 PR 模板被误删或遗漏关键门禁条款。
-
-### 终极全量回归证据（2026-12-17）
-- `node --check`（4 个 JS/MJS 入口）：`exit 0 0 0 0`。
-- `python -m py_compile`（全部 42 个核心/脚本/单测 `.py` 文件）：`exit 0`。
-- `python scripts/sync_metadata.py --check`：`exit 0`（`version=0.31.1, tools=54 (49202B -> 4 tools / 2587B, -94.7%), macros=67, gisdk=93 (ready=52, macro=10, blocked=19, untested=2, undefined=10)`）。
-- `python -m unittest discover -s test -p "test_*.py" -v`：**37/37 passed**（`13.806s`，`exit 0`，含 `test_python_core` 12 + `test_adversarial_regression` 16 + `test_com_bridge_mock` 6 + `test_golden_and_perf` 3）。
-- `node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs test/planner-regression.test.mjs test/engine-backend.test.mjs`：**22/22 passed**（`40.668s`，`exit 0`）。
-- `node test/serve-handshake.mjs full` & `search`：`54 tool(s), 49202 bytes` & `4 tool(s), 2587 bytes`（`exit 0`）。
-- `npm pack --dry-run --cache <scratch>`：`exit 0`（`72 files`，包含 `LICENSE`、`pyproject.toml`、`requirements.txt`、`scripts/sync_metadata.py`）。
-
----
-
-## Live-E2E：真实 TransCAD 6.0 进程全功能驱动验收（2026-12-17）— 已关闭
-
-### 实机驱动中暴露并修复的真实缺陷
-- **卡点 `AR-07`（`server/selftest.py` 失效与假绿）**：原自检硬编码不存在的 `DISPLAY.MAP`、违反 P0-B 默认严格沙箱并在仓库写脏 journal、且 `isError=True` 时仍返回 `exit 0`。已修复为自动发现本机 `.map`、隔离临时 `WORKDIR` + `TRANSCAD_ALLOWED_READ_DIRS`、使用 `$map` 并严格以非零码退出（[server/selftest.py](../server/selftest.py)）。
-- **卡点 `AR-08`（删除临时 `WORKDIR\_trcad_ui` 永久毒化常驻 `tcw.exe` 导致 `ImportShapefile` 报 `is already in use`）**：实机两轮连续验证时捕获并经二分定位到单个目录——删除 `tcw.exe` 已缓存的 `_trcad_ui\tclib*.dbd` 会损坏 TransCAD 6.0 内部句柄表，使任意新路径 `ImportShapefile` 永久报 `file_locked`。已将 GISDK UI 缓存迁至独立于 `WORKDIR` 的持久化内容寻址目录（`%LOCALAPPDATA%\dsh-transcad\ui_cache`，可用 `TRANSCAD_UI_CACHE_DIR` 覆盖，永不删除在用旧 `.dbd`），并同步修复 `map_layers.py` / `matrix.py` / `modeling.py` 对 `UI_DB` 的过期值导入；补充单测 `test_ar08_ui_cache_persists_outside_workdir_and_reuses_content_hash`。详尽实机取证与 6 组 62 项结果见 [LIVE-BRIDGE-ISSUES.md](./LIVE-BRIDGE-ISSUES.md)。
-
-### 实机连续验证证据（同一 `tcw.exe` Build 6030 进程不重启，总耗时 34s，全部 `exit 0`）
-- `node bin/dsh-transcad.mjs doctor`：`exit 0`（`TransCAD 6.0`, `TransCAD.AutomationServer`, `user=ZZ elevated=false`, `54 tools`）。
-- `python -X utf8 server/selftest.py`：`exit 0`（`NESOUTH.MAP` 5/5 步全绿并清理临时 `WORKDIR`）。
-- 6 大组全功能实机联调 **Run 1 + Run 2 连续双轮**：**62/62 PASSED × 2**（`dismissed_total=0`，涵盖安全默认拦截、4 工具发现模式、54 工具会话/宏缓存复用、地图渲染与像素差分、逆时针面自动转顺时针导入、最短路径、FFB 表、无模板动态 10×10 矩阵、`Roads.dbd` 局部坐标修复、`civic_roads.dbd` 182 路段、`ASSIGN.MTX` / `OD_PROBE6.MTX` 多 Core、`[10,20,105,999]`×`[Car,Truck]` 零误差往返、四阶段/BFW/异步 DTA/Select-Link、`tc_plan_run` 5/5 SHA-256 缓存续跑与 `deliver` 三态交付门禁）。
-
----
-
-## 原子提交分批清单（已获用户实机验收后提交 GitHub 授权）
-
-全部 P0-A 至 P2 及实机 Live-E2E 验收已闭环，按以下 6 批原子边界提交并推送 `origin/main`：
-
-1. **`feat(packaging): declare PEP 621 deps in pyproject.toml and guard optional imports`（P0-A）**：`pyproject.toml`、`requirements.txt`、`package.json`、`lib/paths.mjs`、`bin/dsh-transcad.mjs`、`engine/__init__.py`、`engine/pipeline.py`、`server/tools/session.py`
-2. **`security(sandbox): enable safe_mode and strict_workdir by default with allowlists`（P0-B）**：`server/registry.py`、`server/context.py`、`server/tools/plan.py`、`server/tools/cartography.py`、`server/tools/map_layers.py`、`server/tools/matrix.py`、`server/tools/modeling.py`、`test/engine-backend.test.mjs`、`test/taz-ue-pipeline.test.mjs`、`test/test_adversarial_regression.py`
-3. **`docs(ssot): add MIT LICENSE, sync_metadata drift gate, and align docs/coverage`（P0-C）**：`LICENSE`、`scripts/sync_metadata.py`、`docs/coverage.json`、`docs/COVERAGE.md`、`docs/STATUS.md`、`docs/方法与陷阱.md`、`README.md`、`test/test_python_core.py`
-4. **`test(com): add headless FakeAutomationServer COM contract suite, cross-platform guards, and live UI-cache/selftest fixes`（P1-A + AR-07/AR-08）**：`server/driver/com.py`、`server/driver/ui.py`、`server/selftest.py`、`test/test_com_bridge_mock.py`、`.github/workflows/check.yml`
-5. **`test(engine): lock Sioux Falls & Anaheim Golden Beckmann baselines, perf budget, and live CV/LOCO gates`（P1-B）**：`engine/graph.py`、`engine/assignment.py`、`test/fixtures/golden_ue.json`、`test/test_golden_and_perf.py`、`test/planner-regression.test.mjs`
-6. **`chore(governance): add CONTRIBUTING.md, PR template, and live/audit remediation logs`（P2 + Live-E2E）**：`CONTRIBUTING.md`、`.github/pull_request_template.md`、`test/hosts-and-pack.test.mjs`、`docs/LIVE-BRIDGE-ISSUES.md`、`docs/AUDIT-REMEDIATION-ISSUES.md`
   - `node --test test/hosts-and-pack.test.mjs test/deliver.test.mjs test/discovery-and-scripts.test.mjs test/taz-ue-pipeline.test.mjs test/engine-backend.test.mjs`：**17/17 passed**（`exit 0`）。
 
 ---
@@ -214,6 +171,37 @@
 - `node bin/dsh-transcad.mjs doctor`：`exit 0`（`TransCAD 6.0`, `TransCAD.AutomationServer`, `user=ZZ elevated=false`, `54 tools`）。
 - `python -X utf8 server/selftest.py`：`exit 0`（`NESOUTH.MAP` 5/5 步全绿并清理临时 `WORKDIR`）。
 - 6 大组全功能实机联调 **Run 1 + Run 2 连续双轮**：**62/62 PASSED × 2**（`dismissed_total=0`，涵盖安全默认拦截、4 工具发现模式、54 工具会话/宏缓存复用、地图渲染与像素差分、逆时针面自动转顺时针导入、最短路径、FFB 表、无模板动态 10×10 矩阵、`Roads.dbd` 局部坐标修复、`civic_roads.dbd` 182 路段、`ASSIGN.MTX` / `OD_PROBE6.MTX` 多 Core、`[10,20,105,999]`×`[Car,Truck]` 零误差往返、四阶段/BFW/异步 DTA/Select-Link、`tc_plan_run` 5/5 SHA-256 缓存续跑与 `deliver` 三态交付门禁）。
+
+---
+
+## Cleanup-Live：历史包袱实机证伪与三阶段精简（2026-12-18）— 已关闭（工作区未提交）
+
+- **实机证伪与精简要点**：详见 [LIVE-BRIDGE-ISSUES.md](./LIVE-BRIDGE-ISSUES.md) 第四节（下线实机失效且破坏 STA 的 `tc_run_macro` 致 `54→53` 工具、修 `matrix.py:24` 静态 `WORKDIR` 与 `lib/index.js:124` 漏检 `numpy`、删 `QUERY_DIALECTS`/`ANALYSIS`/`MAKE_TAZ` 等死符号、`tc_lib.rsc` `67→21` 宏实现实机 `rscc` **0 Warning / `exit_code=0`**、移除 4 个零引用旧脚本、归档 9 份冻结研发日志至 `docs/archive/`、修复 5 个 `examples/*.json` 路径）。
+- **新增卡点闭环**：
+  - **`AR-09`**：`scripts/sync_metadata.py` 静态黑名单误杀合法收敛的工具数 `53` → 升级为基于实时真源 `ssot` 的动态数字一致性比对。
+  - **`AR-10`**：`server/selftest.py` 硬编码 `54` 导致下线 `tc_run_macro` 后失败 → 同步更新为 `53` 并在 `test_python_core.py` 新增回归断言。
+- **回归结果**：实机 `doctor` + `selftest.py` + 双轮 62/62（25s，`exit 0`）；离线 `sync_metadata --check` + `38/38` Python + `22/22` Node + `serve-handshake`（53/4）+ `npm pack --dry-run`（`68 files, 285.0 kB`）（44s，`exit 0`）。
+- **建议后续 3 笔原子提交（当前严格遵守边界，未执行 `git commit`/`git push`）**：
+  1. `fix(server): retire broken tc_run_macro, fix dynamic matrix WORKDIR & lib/index.js numpy probe, and drop dead symbols`
+  2. `refactor(cleanup): prune 46 dead GISDK probe macros (0 rscc warnings) and remove 4 obsolete scripts`
+  3. `fix(taz): prevent TransCAD zero-length connector drop (AR-11), snap gapped digitized roads (AR-12), archive frozen logs, and record 10-round live stress evidence`
+
+---
+
+## Benchmark-Audit：深度 10 轮实机对标压测与三批（P0/P1/P2）改造实机闭环（2026-12-18）— 全部已关闭（工作区未提交）
+
+对照国际主流 TransCAD MPO 工程（SCAG / SANDAG / CTPS TDM23）、FHWA/DMRB 校核规范及 `AequilibraE` / `GMNS` / `NetworkWrangler` / `ActivitySim` 等开源自动化流，执行 10 轮深度实机基准（D01–D10，`167` 次真实 COM 调用、`0` 重连、`0` 弹窗，详表见 [LIVE-BRIDGE-ISSUES.md](./LIVE-BRIDGE-ISSUES.md) 第六节），随后分 **Batch 1 (P0) → Batch 2 (P1) → Batch 3 (P2)** 全部完成改造并通过独立 TransCAD 6.0 实机闭环验证（详证见 [LIVE-BRIDGE-ISSUES.md](./LIVE-BRIDGE-ISSUES.md) 第七节）：
+
+| 卡点/批次 | 优先级 | 改造内容与落地模块 | TransCAD 6.0 实机闭环实测结果 | 状态 |
+| --- | --- | --- | --- | --- |
+| **`AR-13`** | **P0** | [engine/schema.py](../engine/schema.py)、[engine/project.py](../engine/project.py) 自动识别 `Connector`-only 质心禁穿 + `meta.json` 发现 | 独立 Anaheim 无 `first_thru_node`：`auto_blocked_centroids=38`, **`R²=0.99944, GEH<5=95.08%`** | **已关闭** |
+| **`AR-14`** | **P0** | [engine/omx.py](../engine/omx.py)、[engine/assignment.py](../engine/assignment.py) 键名别名 + 裸 ID 解析 + 零需求 `od_zero_matched_demand` Fail-Loud | `ColumbusRoads.dbd` 别名正常配流 `56,579.72`，错键名立即拦停 `ok=False` | **已关闭** |
+| **`AR-15`** | **P0** | [engine/taz.py](../engine/taz.py) `check_taz_od_parity` + `remap_od_by_overlap`（`tc_project(action="remap_od")`） | CBD 22z↔13z 触发 `zone_id_mismatch`；重映射 `12,929.99→12,929.99`（`err=0.0`）+ 22×22 `.MTX` | **已关闭** |
+| **`AR-17`** | **P0** | [engine/network_builder.py](../engine/network_builder.py) `audit_topology_connectivity` + 渐进式 `15m→25m` `auto_snap` | `civic_roads.dbd` `182→20` 分量（主连通率 `0.0055→0.7215`），BFW `rg=7.6e-5` + 实机 `173` 色 | **已关闭** |
+| **`AR-16`** | **P1** | [engine/taz.py](../engine/taz.py) 外部小区门户直连 + 内部去重分散；新增 [engine/validation.py](../engine/validation.py) + [engine/odme.py](../engine/odme.py)（`validate`/`odme`） | CBD 自动杆 `R²` `0.0989→0.6957→0.8904`（`%RMSE=20.76%`）；Sioux Falls ODME `GEH<5=100%`（`2.11s`） | **已关闭** |
+| **双向带宽图** | **P1** | [scripts/style_overlay.py](../scripts/style_overlay.py)、[server/tools/cartography.py](../server/tools/cartography.py) `style="bandwidth"` | 渲染 `144` 条右行偏置非重叠方向带 + 4 级 HCM V/C + 比例尺/指北针（`264` 色） | **已关闭** |
+| **规模/热启动** | **P2** | [engine/assignment.py](../engine/assignment.py) 自适应 `max_iter`（`120/200/250`）+ `rel_gap=1e-4` + OD 指纹可行域热启动 | `ColumbusRoads.dbd`（9,780L）`81` 轮达 `rg=9.1e-5`；热启动减迭代 **`25.3%`**、提速 **`23.1%`** | **已关闭** |
+| **多车种 & 转向** | **P2** | [engine/graph.py](../engine/graph.py)、[engine/project.py](../engine/project.py)、[engine/assignment.py](../engine/assignment.py) Multi-Class BFW + 选择性转向展开 | CBD 2-Core `.MTX` 货车禁行快速路 **`0.0` 违规**；Sioux Falls 禁转/罚时 `85` 轮收敛（`79.1 ms`） | **已关闭** |
 
 ---
 
