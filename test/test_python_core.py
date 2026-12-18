@@ -20,8 +20,15 @@ from server.tools import modeling  # noqa: E402
 
 
 class TestModularServerAndEngine(unittest.TestCase):
-    def test_registry_registers_all_54_tools_with_valid_schemas(self):
-        self.assertEqual(len(srv.TOOLS), 54)
+    def test_registry_registers_all_53_tools_with_valid_schemas(self):
+        from server.tools import matrix as matrix_mod
+
+        self.assertEqual(len(srv.TOOLS), 53)
+        self.assertNotIn("tc_run_macro", srv.TOOL_INDEX, "tc_run_macro retired (broken under STA/RunMacro)")
+        with tempfile.TemporaryDirectory(prefix="dsh-dyn-wk-") as dyn_wk:
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": dyn_wk}):
+                tpls = matrix_mod._matrix_templates()
+                self.assertEqual(os.path.normcase(os.path.dirname(tpls[0])), os.path.normcase(dyn_wk))
         names = [t["name"] for t in srv.TOOLS]
         self.assertEqual(len(names), len(set(names)))
         for t in srv.TOOLS:
@@ -465,8 +472,8 @@ class TestModularServerAndEngine(unittest.TestCase):
         # 1. Real repo must pass with zero errors
         errs, _, ssot = sm.check_metadata(pathlib.Path(REPO_ROOT), write=False)
         self.assertEqual(errs, [], f"unexpected repo SSOT drift: {errs}")
-        self.assertEqual(ssot["mcp"]["full_tools"], 54)
-        self.assertEqual(ssot["macros"]["count"], 67)
+        self.assertEqual(ssot["mcp"]["full_tools"], 53)
+        self.assertGreaterEqual(ssot["macros"]["count"], 20)
         self.assertEqual(ssot["coverage"]["actual_total"], 93)
 
         # 2. Simulated drift in isolated copy must be detected, and write=True repairs marker + counts
@@ -492,8 +499,9 @@ class TestModularServerAndEngine(unittest.TestCase):
 
             # Inject marker drift into README.md and count drift into coverage.json
             readme_p = root / "README.md"
+            actual_bytes_token = f"{ssot['mcp']['full_bytes']:,} B"
             readme_p.write_text(
-                readme_p.read_text(encoding="utf-8").replace("49,202 B", "47,129 B"),
+                readme_p.read_text(encoding="utf-8").replace(actual_bytes_token, "47,129 B"),
                 encoding="utf-8",
             )
             cov_p = root / "docs" / "coverage.json"

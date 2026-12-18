@@ -570,8 +570,79 @@ def _faces_from_segments(segments):
     return [f["ring"] for f in faces if f is not outer]
 
 
-def faces_from_roads(roads, pois=None):
-    """Blocks enclosed by the road network - one zone per bounded face."""
+def _snap_roads_segments(roads, snap_m):
+    """Snap near-touching road endpoints and T-junction dangles within `snap_m` meters.
+
+    Real-world digitized / raster-traced `.dbd` networks (e.g. `civic_roads.dbd`) often
+    leave 1–15 m gaps at intersections, preventing exact `round(coord, 8)` polygonization.
+    """
+    lines = [list(map(tuple, r["pts"])) for r in roads if len(r.get("pts") or []) >= 2]
+    if not lines or snap_m <= 0.0:
+        return []
+    avg_lat = sum(p[1] for l in lines for p in l) / sum(len(l) for l in lines)
+    cos_lat = max(0.1, math.cos(math.radians(avg_lat)))
+    deg_y = snap_m / 111320.0
+    deg_x = snap_m / (111320.0 * cos_lat)
+
+    endpoints = []
+    for li, line in enumerate(lines):
+        endpoints.append((li, 0, line[0]))
+        endpoints.append((li, -1, line[-1]))
+    parent = list(range(len(endpoints)))
+
+    def _find(x):
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(len(endpoints)):
+        xi, yi = endpoints[i][2]
+        for j in range(i + 1, len(endpoints)):
+            xj, yj = endpoints[j][2]
+            if math.hypot((xi - xj) / deg_x, (yi - yj) / deg_y) <= 1.0:
+                ri, rj = _find(i), _find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    clusters = {}
+    for i in range(len(endpoints)):
+        clusters.setdefault(_find(i), []).append(endpoints[i])
+    snapped = [list(line) for line in lines]
+    for members in clusters.values():
+        if len(members) < 2:
+            continue
+        cx = sum(m[2][0] for m in members) / len(members)
+        cy = sum(m[2][1] for m in members) / len(members)
+        for li, idx, _ in members:
+            snapped[li][idx] = (cx, cy)
+
+    raw_segs = [(a, b) for line in snapped for a, b in zip(line, line[1:]) if a != b]
+    extra_segs = []
+    for line in snapped:
+        for ep in (line[0], line[-1]):
+            best_d = 1.0
+            best_q = None
+            for a, b in raw_segs:
+                if ep == a or ep == b:
+                    continue
+                q, _t, _ = project_point_to_segment(ep, a, b)
+                d = math.hypot((ep[0] - q[0]) / deg_x, (ep[1] - q[1]) / deg_y)
+                if 1e-6 < d <= best_d:
+                    best_d = d
+                    best_q = q
+            if best_q is not None:
+                extra_segs.append((ep, best_q))
+    return raw_segs + extra_segs
+
+
+def faces_from_roads(roads, pois=None, snap_m=0.0):
+    """Blocks enclosed by the road network - one zone per bounded face.
+
+    Tries exact planarization first (zero change on clean networks). If no closed blocks
+    are found and `snap_m == 0.0`, falls back to progressive endpoint/T-junction snapping
+    (15 m -> 30 m) so digitized `.dbd` / raster-traced networks still polygonize cleanly.
+    """
     raw_segs = []
     for line in roads:
         pts = line["pts"]
@@ -579,26 +650,45 @@ def faces_from_roads(roads, pois=None):
             raw_segs.append((a, b))
     if not raw_segs:
         return []
-    planar = _planarize_segments(raw_segs)
-    rings = _faces_from_segments(planar)
-    zones = []
-    for ring in rings:
-        cx, cy = compute_zone_centroid(ring, pois)[0]
-        area_km2 = round(ring_area_km2(ring), 6)
-        if area_km2 <= 1e-8:
-            continue
-        zones.append({
-            "id": len(zones) + 1,
-            "row": 0,
-            "col": 0,
-            "ring": ring,
-            "cx": cx,
-            "cy": cy,
-            "area_km2": area_km2,
-            "vertices": len(ring) - 1,
-            "is_external": False,
-        })
-    return zones
+
+    def _extract(segs):
+        planar = _planarize_segments(segs)
+        rings = _faces_from_segments(planar)
+        out = []
+        for ring in rings:
+            cx, cy = compute_zone_centroid(ring, pois)[0]
+            area_km2 = round(ring_area_km2(ring), 6)
+            if area_km2 <= 1e-8:
+                continue
+            out.append({
+                "id": len(out) + 1,
+                "row": 0,
+                "col": 0,
+                "ring": ring,
+                "cx": cx,
+                "cy": cy,
+                "area_km2": area_km2,
+                "vertices": len(ring) - 1,
+                "is_external": False,
+            })
+        return out
+
+    if snap_m > 0.0:
+        return _extract(_snap_roads_segments(roads, snap_m))
+
+    zones = _extract(raw_segs)
+    if zones:
+        return zones
+
+    for fallback_snap in (15.0, 30.0):
+        snapped_segs = _snap_roads_segments(roads, fallback_snap)
+        if snapped_segs:
+            zones = _extract(snapped_segs)
+            if zones:
+                for z in zones:
+                    z["_auto_snapped_m"] = fallback_snap
+                return zones
+    return []
 
 
 def _shared_boundary_km(ring_a, ring_b):
@@ -1234,24 +1324,80 @@ def _road_vertex_degrees(roads):
 
 
 def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CLASSES, barriers=None, scorer=None):
-    """Select k=1..4 connectors from a zone centroid to road mid-links, avoiding expressways, junctions & barriers."""
+    """Select k=1..4 connectors from a zone centroid to road mid-links, avoiding expressways, junctions & barriers.
+
+    AR-16 fixes:
+    1. External gateway zones attach directly to the nearest perimeter road portal endpoint (never skipping
+       gateway arterials/expressways to jump >1 km onto interior local streets).
+    2. Internal zones enforce distinct nearest-road-vertex dispersion (`snap_node_key`) so k=2..4 connectors
+       never collapse onto the exact same corner node when mounted onto explicit-topology road networks.
+    """
     k = max(1, min(4, int(k or 2)))
     origin = (zone["cx"], zone["cy"])
     ring = zone.get("ring")
+    is_ext = bool(zone.get("is_external"))
+
+    # External gateway zones: connect directly to nearest perimeter road portal endpoint
+    if is_ext:
+        ext_cands = []
+        for rd in roads:
+            pts = rd["pts"]
+            if len(pts) < 2:
+                continue
+            for ep in (pts[0], pts[-1]):
+                if _segment_crosses_barriers(origin, ep, barriers):
+                    continue
+                d_km = haversine_km(origin, ep)
+                kr = _klass_rank(rd.get("klass"))
+                ext_cands.append({
+                    "d_km": d_km,
+                    "kr": kr,
+                    "len_km": round(d_km, 4),
+                    "target": (round(ep[0], 9), round(ep[1], 9)),
+                    "snap_key": (round(ep[0], 6), round(ep[1], 6)),
+                    "link_id": rd.get("id"),
+                    "link_rid": rd.get("rid", 0),
+                    "link_klass": rd.get("klass", "Road"),
+                    "angle": math.atan2(ep[1] - origin[1], ep[0] - origin[0]),
+                    "avoided_fallback": False,
+                    "mid_link": False,
+                })
+        if ext_cands:
+            min_d = min(c["d_km"] for c in ext_cands)
+            # Among near-tied gateway endpoints (within +50m / 1.05x), prefer higher-class portal road
+            ext_cands.sort(key=lambda c: (0 if c["d_km"] <= max(min_d * 1.05, min_d + 0.05) else 1, -c["kr"] if c["d_km"] <= max(min_d * 1.05, min_d + 0.05) else 0, c["d_km"]))
+            chosen_ext = []
+            used_keys = set()
+            for cand in ext_cands:
+                if len(chosen_ext) >= k:
+                    break
+                if cand["snap_key"] in used_keys:
+                    continue
+                used_keys.add(cand["snap_key"])
+                chosen_ext.append(cand)
+            return chosen_ext
+
     preferred = []
     fallback = []
     node_model = (scorer or {}).get("connector_node_scorer")
     deg_map = _road_vertex_degrees(roads) if node_model else None
     vtx_ranks = None
-    if node_model:
-        vtx_ranks = {}
-        for r_item in roads:
-            rpts = r_item["pts"]
-            if len(rpts) < 2:
-                continue
-            rkr = _klass_rank(r_item.get("klass"))
-            for end_pt in (rpts[0], rpts[-1]):
-                ek = (round(end_pt[0], 6), round(end_pt[1], 6))
+    vtx_non_avoided: dict[tuple[float, float], bool] = {}
+    for r_item in roads:
+        rpts = r_item["pts"]
+        if len(rpts) < 2:
+            continue
+        r_is_avoid = _class_matches(r_item.get("klass"), avoid_classes)
+        rkr = _klass_rank(r_item.get("klass"))
+        for end_pt in (rpts[0], rpts[-1]):
+            ek = (round(end_pt[0], 6), round(end_pt[1], 6))
+            if not r_is_avoid:
+                vtx_non_avoided[ek] = True
+            else:
+                vtx_non_avoided.setdefault(ek, False)
+            if node_model:
+                if vtx_ranks is None:
+                    vtx_ranks = {}
                 vtx_ranks.setdefault(ek, []).append(rkr)
 
     for rd in roads:
@@ -1274,9 +1420,22 @@ def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CL
                 best_pt = mid_pt
         if best_pt is None:
             continue
+        # Record nearest endpoint of this road so explicit-topology snapping never collapses k connectors to 1 node
+        ep0, ep1 = pts[0], pts[-1]
+        d0 = haversine_km(best_pt, ep0)
+        d1 = haversine_km(best_pt, ep1)
+        snap_ep = ep0 if d0 <= d1 else ep1
+        alt_ep = ep1 if d0 <= d1 else ep0
+        snap_key = (round(snap_ep[0], 6), round(snap_ep[1], 6))
+        alt_key = (round(alt_ep[0], 6), round(alt_ep[1], 6))
+        # Avoid snapping internal connector onto an expressway-only vertex if the other endpoint is compliant
+        if not is_avoided and not vtx_non_avoided.get(snap_key, True) and vtx_non_avoided.get(alt_key, True):
+            snap_ep, snap_key = alt_ep, alt_key
+
         is_minor = _class_matches(rd.get("klass"), MINOR_INTERIOR_CLASSES)
-        inside_bonus = 0.65 if (ring and point_in_ring(best_pt, ring)) else (0.85 if is_minor else 1.0)
-        score = best_d * inside_bonus
+        in_or_on_ring = (not ring) or (_signed_dist_to_ring(best_pt, ring) >= -1.5e-4)
+        inside_bonus = 0.65 if (ring and in_or_on_ring) else (0.85 if is_minor else 1.0)
+        score = best_d * inside_bonus + (0.0 if in_or_on_ring else 0.8)
         if node_model is not None:
             u_key = (round(pts[0][0], 6), round(pts[0][1], 6))
             v_key = (round(pts[-1][0], 6), round(pts[-1][1], 6))
@@ -1293,13 +1452,19 @@ def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CL
                 hard_penalty=float(node_model.get("expressway_hard_penalty", -100.0)),
                 expected_features=NODE_FEATURE_NAMES,
             )
-            # Lower score is better: combine negative learned probability with distance tie-breaker
-            score = -prob * 2.0 + best_d * 0.5
+            # Lower score is better: combine learned probability, distance, and strict zone-boundary containment
+            score = -prob * 2.0 + best_d * 0.6 + (0.0 if in_or_on_ring else 0.9)
         angle = math.atan2(best_pt[1] - origin[1], best_pt[0] - origin[0])
         entry = {
             "score": score,
             "len_km": round(best_d, 4),
             "target": (round(best_pt[0], 9), round(best_pt[1], 9)),
+            "snap_key": snap_key,
+            "alt_key": alt_key,
+            "alt_target": (
+                round(0.75 * alt_ep[0] + 0.25 * snap_ep[0], 9),
+                round(0.75 * alt_ep[1] + 0.25 * snap_ep[1], 9),
+            ),
             "link_id": rd.get("id"),
             "link_rid": rd.get("rid", 0),
             "link_klass": rd.get("klass", "Road"),
@@ -1317,11 +1482,15 @@ def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CL
         pool.extend(sorted(fallback, key=lambda e: e["score"]))
 
     chosen = []
-    min_angle_sep = math.radians(35.0)
+    used_snap_keys = set()
+    min_angle_sep = math.radians(55.0)
+    # Pass 1: distinct link_id + distinct snap_key + angular dispersion >= 55 deg
     for cand in pool:
         if len(chosen) >= k:
             break
         if any(str(c["link_id"]) == str(cand["link_id"]) for c in chosen):
+            continue
+        if cand["snap_key"] in used_snap_keys:
             continue
         if chosen and len(pool) > k:
             ang_ok = all(
@@ -1331,7 +1500,27 @@ def select_compliant_connectors(zone, roads, k=2, avoid_classes=DEFAULT_AVOID_CL
             if not ang_ok:
                 continue
         chosen.append(cand)
-    # Fill remaining if angular filter was too strict
+        used_snap_keys.add(cand["snap_key"])
+    # Pass 2: distinct link_id + distinct snap_key (relax angular filter)
+    if len(chosen) < k:
+        for cand in pool:
+            if len(chosen) >= k:
+                break
+            if any(str(c["link_id"]) == str(cand["link_id"]) for c in chosen):
+                continue
+            if cand["snap_key"] in used_snap_keys:
+                # If this link's opposite endpoint is unused and compliant, shift mid-link bias toward alt_ep
+                if cand["alt_key"] not in used_snap_keys and not _segment_crosses_barriers(origin, cand["alt_target"], barriers):
+                    shifted = dict(cand)
+                    shifted["target"] = cand["alt_target"]
+                    shifted["snap_key"] = cand["alt_key"]
+                    shifted["len_km"] = round(haversine_km(origin, shifted["target"]), 4)
+                    chosen.append(shifted)
+                    used_snap_keys.add(shifted["snap_key"])
+                continue
+            chosen.append(cand)
+            used_snap_keys.add(cand["snap_key"])
+    # Pass 3: last-resort fill by distinct link_id only
     if len(chosen) < k:
         for cand in pool:
             if len(chosen) >= k:
@@ -1487,12 +1676,29 @@ def emit_taz_bundle(stem, zones, roads, connectors_data, meta_extra):
 
     # connectors
     connector_files = []
+    degenerate_nudged = 0
     if connectors_data:
+        road_pts_by_id = {str(r["id"]): r["pts"] for r in (roads or []) if len(r.get("pts") or []) >= 2}
         conn_shapes = []
         conn_rows = []
+        min_seg_span = 2.5e-5  # ~2.8 m in degrees; prevents TransCAD ImportShapefile silently dropping zero-length lines (AR-11)
         for c in connectors_data:
-            p_from = tuple(c["from"])
-            p_to = tuple(c["to"])
+            p_from = (float(c["from"][0]), float(c["from"][1]))
+            p_to = (float(c["to"][0]), float(c["to"][1]))
+            if math.hypot(p_to[0] - p_from[0], p_to[1] - p_from[1]) < min_seg_span:
+                # Nudge shapefile endpoint along the attached road tangent (preserving logical len_km & topology)
+                dx, dy = 1.0, 0.0
+                rpts = road_pts_by_id.get(str(c.get("link_id") or ""))
+                if rpts:
+                    best_seg_d = float("inf")
+                    for sa, sb in zip(rpts, rpts[1:]):
+                        q, _t, d2 = project_point_to_segment(p_from, sa, sb)
+                        if d2 < best_seg_d and math.hypot(sb[0] - sa[0], sb[1] - sa[1]) > 1e-12:
+                            best_seg_d = d2
+                            sl = math.hypot(sb[0] - sa[0], sb[1] - sa[1])
+                            dx, dy = (sb[0] - sa[0]) / sl, (sb[1] - sa[1]) / sl
+                p_to = (round(p_from[0] + dx * min_seg_span, 9), round(p_from[1] + dy * min_seg_span, 9))
+                degenerate_nudged += 1
             conn_shapes.append({"parts": [[p_from, p_to]], "box": box_of([p_from, p_to])})
             conn_rows.append({
                 "ZONE": c["zone_id"],
@@ -1537,6 +1743,7 @@ def emit_taz_bundle(stem, zones, roads, connectors_data, meta_extra):
         "external": sum(1 for c in connectors_data if c.get("is_external")),
         "mid_link_count": sum(1 for c in connectors_data if c.get("mid_link")),
         "avoided_fallback_count": sum(1 for c in connectors_data if c.get("avoided_fallback")),
+        "degenerate_nudged_count": degenerate_nudged,
     }
 
     summary = {
@@ -1992,6 +2199,227 @@ def run(args):
     }
     return emit_taz_bundle(stem, zones, roads, connectors_data, meta_extra)
 
+
+
+def check_taz_od_parity(
+    taz_zone_ids,
+    od_zone_ids,
+    *,
+    coverage_threshold: float = 0.90,
+) -> dict:
+    """Audit TAZ zone-ID set against OD zone-ID set to catch AR-15 silent mis-binding."""
+    taz_set = {int(z) if isinstance(z, (int, float)) and float(z).is_integer() else str(z) for z in (taz_zone_ids or [])}
+    od_set = {int(z) if isinstance(z, (int, float)) and float(z).is_integer() else str(z) for z in (od_zone_ids or [])}
+    if not taz_set or not od_set:
+        return {
+            "ok": True,
+            "taz_count": len(taz_set),
+            "od_count": len(od_set),
+            "matched_count": 0,
+            "od_coverage": 1.0 if not od_set else 0.0,
+            "taz_coverage": 1.0 if not taz_set else 0.0,
+            "missing_in_taz": [],
+            "extra_in_taz": [],
+            "warning": None,
+        }
+    matched = taz_set & od_set
+    missing_in_taz = sorted(od_set - taz_set, key=lambda x: (0, x) if isinstance(x, int) else (1, str(x)))
+    extra_in_taz = sorted(taz_set - od_set, key=lambda x: (0, x) if isinstance(x, int) else (1, str(x)))
+    od_cov = len(matched) / len(od_set)
+    taz_cov = len(matched) / len(taz_set)
+    ok = (od_cov >= coverage_threshold) and (taz_cov >= coverage_threshold) and (len(missing_in_taz) == 0)
+    warn = None
+    if not ok:
+        warn = (
+            f"zone_id_mismatch: TAZ has {len(taz_set)} zones vs OD has {len(od_set)} zones "
+            f"(matched={len(matched)}, od_coverage={od_cov:.2%}, taz_coverage={taz_cov:.2%}, "
+            f"missing_in_taz={missing_in_taz[:8]}, extra_in_taz={extra_in_taz[:8]}); "
+            "consider tc_project(action='remap_od') to spatially crosswalk OD onto the new TAZ polygons"
+        )
+    return {
+        "ok": ok,
+        "taz_count": len(taz_set),
+        "od_count": len(od_set),
+        "matched_count": len(matched),
+        "od_coverage": round(od_cov, 4),
+        "taz_coverage": round(taz_cov, 4),
+        "missing_in_taz": missing_in_taz,
+        "extra_in_taz": extra_in_taz,
+        "warning": warn,
+    }
+
+
+def _load_zone_polygons_any(src) -> list[dict]:
+    """Load zone polygons `{id, ring, cx, cy, bbox}` from GeoJSON, TAZ state JSON, or list of dicts."""
+    if isinstance(src, str):
+        with open(src, "r", encoding="utf-8-sig") as fh:
+            data = json.load(fh)
+    else:
+        data = src
+
+    out: list[dict] = []
+    if isinstance(data, dict) and data.get("type") == "FeatureCollection":
+        for idx, feat in enumerate(data.get("features") or [], start=1):
+            geom = feat.get("geometry") or {}
+            props = feat.get("properties") or {}
+            gtype = geom.get("type")
+            coords = geom.get("coordinates") or []
+            ring = None
+            if gtype == "Polygon" and coords:
+                ring = coords[0]
+            elif gtype == "MultiPolygon" and coords and coords[0]:
+                # Pick largest outer ring
+                rings = [poly[0] for poly in coords if poly and poly[0]]
+                ring = max(rings, key=lambda r: ring_area(r)) if rings else None
+            raw_id = props.get("zone_id", props.get("id", props.get("ID", props.get("TAZ_ID", idx))))
+            try:
+                zid = int(float(raw_id)) if float(raw_id).is_integer() else str(raw_id)
+            except (TypeError, ValueError):
+                zid = str(raw_id)
+            if ring and len(ring) >= 3:
+                cl = ensure_closed([(float(p[0]), float(p[1])) for p in ring])
+                cx, cy = pole_of_inaccessibility(cl)
+                out.append({"id": zid, "ring": cl, "cx": cx, "cy": cy, "bbox": box_of(cl)})
+            elif gtype == "Point" and len(coords) >= 2:
+                cx, cy = float(coords[0]), float(coords[1])
+                out.append({"id": zid, "ring": None, "cx": cx, "cy": cy, "bbox": (cx, cy, cx, cy)})
+        return out
+
+    items = []
+    if isinstance(data, dict) and isinstance(data.get("zones_data"), list):
+        items = data["zones_data"]
+    elif isinstance(data, list):
+        items = data
+
+    for idx, z in enumerate(items, start=1):
+        raw_id = z.get("id", z.get("zone_id", idx))
+        try:
+            zid = int(float(raw_id)) if float(raw_id).is_integer() else str(raw_id)
+        except (TypeError, ValueError):
+            zid = str(raw_id)
+        ring = z.get("ring")
+        if ring and len(ring) >= 3:
+            cl = ensure_closed([(float(p[0]), float(p[1])) for p in ring])
+            cx = float(z["cx"]) if z.get("cx") is not None else pole_of_inaccessibility(cl)[0]
+            cy = float(z["cy"]) if z.get("cy") is not None else pole_of_inaccessibility(cl)[1]
+            out.append({"id": zid, "ring": cl, "cx": cx, "cy": cy, "bbox": box_of(cl)})
+        else:
+            c = z.get("centroid") or [z.get("cx", 0.0), z.get("cy", 0.0)]
+            cx, cy = float(c[0]), float(c[1])
+            out.append({"id": zid, "ring": None, "cx": cx, "cy": cy, "bbox": (cx, cy, cx, cy)})
+    return out
+
+
+def remap_od_by_overlap(
+    src_zones,
+    dst_zones,
+    od_source,
+    *,
+    matrix_name: str | None = None,
+    grid_res: int = 24,
+    zero_diagonal: bool = False,
+) -> dict:
+    """Spatially crosswalk an OD matrix from `src_zones` polygons onto `dst_zones` polygons (AR-15).
+
+    Uses deterministic 2D sub-cell area-overlap integration (works on arbitrary concave polygons with
+    zero external geometry dependency) and row-normalizes overlap weights W so total trips are strictly
+    conserved: `T_dst = W^T @ T_src @ W`.
+    """
+    import numpy as np
+    from .omx import OMXFile
+    from .schema import load_od
+
+    src_list = _load_zone_polygons_any(src_zones)
+    dst_list = _load_zone_polygons_any(dst_zones)
+    if not src_list or not dst_list:
+        raise ValueError(f"remap_od_by_overlap requires non-empty src_zones ({len(src_list)}) and dst_zones ({len(dst_list)})")
+
+    omx = od_source if isinstance(od_source, OMXFile) else load_od(od_source, matrix_name=matrix_name)
+    mname = matrix_name or omx.list_matrices()[0]
+    raw_mat = np.asarray(omx.get_matrix(mname), dtype=np.float64)
+    raw_zones = omx.get_lookup()
+    raw_idx = {z: i for i, z in enumerate(raw_zones)}
+
+    # Build aligned source OD matrix over src_list (and fallback any OD zone not in src_list via nearest ID)
+    src_ids = [z["id"] for z in src_list]
+    dst_ids = [z["id"] for z in dst_list]
+    ns, nd = len(src_list), len(dst_list)
+    T_src = np.zeros((ns, ns), dtype=np.float64)
+    unmapped_od_zones = [z for z in raw_zones if z not in set(src_ids)]
+    for i, sz_i in enumerate(src_ids):
+        ri = raw_idx.get(sz_i)
+        if ri is None:
+            continue
+        for j, sz_j in enumerate(src_ids):
+            rj = raw_idx.get(sz_j)
+            if rj is not None:
+                T_src[i, j] = float(raw_mat[ri, rj])
+
+    # Compute area-overlap weights W[i, k] = Area(src_i cap dst_k) / sum_k' Area(src_i cap dst_k')
+    res_n = max(8, int(grid_res))
+    W = np.zeros((ns, nd), dtype=np.float64)
+    centroid_fallback_zones: list = []
+
+    for i, sz in enumerate(src_list):
+        sb = sz["bbox"]
+        sring = sz["ring"]
+        if sring is not None and (sb[2] > sb[0] + 1e-12) and (sb[3] > sb[1] + 1e-12):
+            dx = (sb[2] - sb[0]) / res_n
+            dy = (sb[3] - sb[1]) / res_n
+            cand_dsts = [
+                k for k, dz in enumerate(dst_list)
+                if dz["ring"] is not None
+                and not (dz["bbox"][2] < sb[0] or dz["bbox"][0] > sb[2] or dz["bbox"][3] < sb[1] or dz["bbox"][1] > sb[3])
+            ]
+            if cand_dsts:
+                for gx in range(res_n):
+                    px = sb[0] + (gx + 0.5) * dx
+                    for gy in range(res_n):
+                        py = sb[1] + (gy + 0.5) * dy
+                        if not point_in_ring((px, py), sring):
+                            continue
+                        for k in cand_dsts:
+                            db = dst_list[k]["bbox"]
+                            if db[0] <= px <= db[2] and db[1] <= py <= db[3] and point_in_ring((px, py), dst_list[k]["ring"]):
+                                W[i, k] += 1.0
+                                break
+        row_sum = float(W[i].sum())
+        if row_sum > 0.0:
+            W[i] /= row_sum
+        else:
+            # Fallback: assign to dst zone containing src centroid, or nearest dst centroid
+            sc = (sz["cx"], sz["cy"])
+            hit_k = next((k for k, dz in enumerate(dst_list) if dz["ring"] is not None and point_in_ring(sc, dz["ring"])), None)
+            if hit_k is None:
+                hit_k = min(range(nd), key=lambda k: (dst_list[k]["cx"] - sc[0]) ** 2 + (dst_list[k]["cy"] - sc[1]) ** 2)
+            W[i, hit_k] = 1.0
+            centroid_fallback_zones.append(sz["id"])
+
+    T_dst = W.T @ T_src @ W
+    intrazonal_absorbed = float(np.trace(T_dst))
+    if zero_diagonal:
+        np.fill_diagonal(T_dst, 0.0)
+
+    out_omx = OMXFile(shape=(nd, nd))
+    out_omx.add_matrix(mname, T_dst)
+    out_omx.add_lookup("zone_id", dst_ids)
+
+    src_total = float(T_src.sum())
+    dst_total = float(T_dst.sum())
+    return {
+        "ok": True,
+        "omx": out_omx,
+        "matrix_name": mname,
+        "src_zones": len(src_ids),
+        "dst_zones": len(dst_ids),
+        "src_total_trips": round(src_total, 4),
+        "dst_total_trips": round(dst_total, 4),
+        "intrazonal_absorbed_trips": round(intrazonal_absorbed, 4),
+        "conservation_error": round(abs(dst_total - (src_total - intrazonal_absorbed if zero_diagonal else src_total)), 6),
+        "unmapped_od_zones": unmapped_od_zones,
+        "centroid_fallback_zones": centroid_fallback_zones,
+        "nonzero_overlap_pairs": int(np.count_nonzero(W > 1e-9)),
+    }
 
 
 def make_taz_namespace(**kwargs) -> SimpleNamespace:

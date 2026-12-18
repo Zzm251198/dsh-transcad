@@ -421,8 +421,11 @@ class CSRGraph:
             start = indptr[u]
             end = indptr[u + 1]
             for s_idx in range(start, end):
+                w = slot_costs_list[s_idx]
+                if not math.isfinite(w):
+                    continue
                 v = indices[s_idx]
-                nd = d + slot_costs_list[s_idx]
+                nd = d + w
                 if nd < dist[v]:
                     dist[v] = nd
                     pred[v] = u
@@ -435,19 +438,23 @@ class CSRGraph:
         origin_groups: list[tuple[int, np.ndarray, np.ndarray, np.ndarray]],
         *,
         backend: str = "auto",
+        allowed_arc_mask: np.ndarray | None = None,
     ) -> tuple[np.ndarray, int, list[int], str]:
         """Compute All-or-Nothing auxiliary arc flows for pre-grouped OD demands.
 
         `origin_groups`: list of `(origin_route_idx, dest_node_idx_arr, trips_arr, od_idx_arr)`.
+        `allowed_arc_mask`: optional boolean mask (length `n_arcs`) for multi-class link exclusions.
         Returns `(y_arcs, assigned_links_count, disconnected_od_indices, backend_used)`.
         """
         y = np.zeros(self.n_arcs, dtype=np.float64)
         if not origin_groups or self.n_arcs == 0:
             return y, 0, [], "none"
 
-        slot_costs, slot_best_arc = self._slot_costs_and_arcs(arc_costs)
-        # Ensure strictly positive weights for exact distance-sorted post-order tree accumulation
-        slot_costs_pos = np.maximum(slot_costs, 1e-12)
+        eff_arc_costs = np.where(allowed_arc_mask, arc_costs, np.inf) if allowed_arc_mask is not None else arc_costs
+        slot_costs, slot_best_arc = self._slot_costs_and_arcs(eff_arc_costs)
+        # Ensure strictly positive finite weights for allowed slots; keep inf for excluded arcs
+        finite_mask = np.isfinite(slot_costs)
+        slot_costs_pos = np.where(finite_mask, np.maximum(slot_costs, 1e-12), np.inf)
         use_scipy = (backend == "scipy") or (backend == "auto" and _HAS_SCIPY)
         if backend == "scipy" and not _HAS_SCIPY:
             raise RuntimeError("SciPy csgraph requested but scipy is not installed")
@@ -459,11 +466,23 @@ class CSRGraph:
         assigned_hops = 0
 
         if use_scipy:
-            csr = _csr_matrix(
-                (slot_costs_pos, self.csr_indices, self.csr_indptr),
-                shape=(n_rn, n_rn),
-                copy=False,
-            )
+            if np.all(finite_mask):
+                csr = _csr_matrix(
+                    (slot_costs_pos, self.csr_indices, self.csr_indptr),
+                    shape=(n_rn, n_rn),
+                    copy=False,
+                )
+            else:
+                # Filter out excluded (inf) slots cleanly so SciPy Dijkstra strictly obeys link exclusions
+                row_counts = np.diff(self.csr_indptr)
+                row_ids = np.repeat(np.arange(n_rn, dtype=np.int32), row_counts)
+                keep_u = row_ids[finite_mask]
+                keep_v = self.csr_indices[finite_mask]
+                keep_w = slot_costs_pos[finite_mask]
+                new_counts = np.bincount(keep_u, minlength=n_rn)
+                new_indptr = np.zeros(n_rn + 1, dtype=np.int32)
+                np.cumsum(new_counts, out=new_indptr[1:])
+                csr = _csr_matrix((keep_w, keep_v, new_indptr), shape=(n_rn, n_rn), copy=False)
             origins = np.array([g[0] for g in origin_groups], dtype=np.int32)
             dist_mat, pred_mat = _scipy_dijkstra(
                 csr,

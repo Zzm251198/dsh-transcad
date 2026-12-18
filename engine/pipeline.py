@@ -574,27 +574,35 @@ def load_od_file(path, matrix_name=None):
         return {"mode": "coords", "pairs": [], "zones": []}
 
     sample = items[0]
+    o_fields = ("from_zone", "from_node", "origin", "from", "o", "from_taz", "o_zone", "a_node", "init_node")
+    d_fields = ("to_zone", "to_node", "destination", "dest", "to", "d", "to_taz", "d_zone", "b_node", "term_node")
+    is_coord_pair = (
+        isinstance(sample, dict)
+        and isinstance(sample.get("from"), (list, tuple))
+        and isinstance(sample.get("to"), (list, tuple))
+        and "from_zone" not in sample
+        and "from_node" not in sample
+    )
     is_zone_list = (
-        "from_zone" in sample or "to_zone" in sample
-        or "origin" in sample or "destination" in sample
-        or ("from" in sample and not isinstance(sample["from"], (list, tuple)))
+        isinstance(sample, dict)
+        and not is_coord_pair
+        and any(k in sample for k in o_fields)
+        and any(k in sample for k in d_fields)
     )
     if is_zone_list:
         pairs = []
         zset = []
         seen = set()
         for item in items:
-            oz = _parse_zone_id(
-                item.get("from_zone") if "from_zone" in item
-                else item.get("origin") if "origin" in item
-                else item.get("from")
-            )
-            dz = _parse_zone_id(
-                item.get("to_zone") if "to_zone" in item
-                else item.get("destination") if "destination" in item
-                else item.get("to")
-            )
-            tr = float(item.get("trips", item.get("flow", item.get("volume", 1.0))) or 0.0)
+            if not isinstance(item, dict):
+                continue
+            oz_raw = next((item[k] for k in o_fields if k in item and item[k] is not None), None)
+            dz_raw = next((item[k] for k in d_fields if k in item and item[k] is not None), None)
+            if oz_raw is None or dz_raw is None:
+                continue
+            oz = _parse_zone_id(oz_raw)
+            dz = _parse_zone_id(dz_raw)
+            tr = float(item.get("trips", item.get("demand", item.get("flow", item.get("volume", 1.0)))) or 0.0)
             for z in (oz, dz):
                 if z not in seen:
                     seen.add(z)
@@ -607,6 +615,12 @@ def load_od_file(path, matrix_name=None):
                     entry["to"] = item["to"]
                 pairs.append(entry)
         return {"mode": "zones", "pairs": pairs, "zones": zset}
+    if not is_coord_pair:
+        sample_keys = sorted(sample.keys()) if isinstance(sample, dict) else [type(sample).__name__]
+        raise ValueError(
+            f"od_zero_matched_demand: OD JSON {path} has {len(items)} items with unrecognized keys {sample_keys}; "
+            "expected from_zone/to_zone, from_node/to_node, or coordinate [lon,lat] from/to"
+        )
 
     return {"mode": "coords", "pairs": items, "zones": []}
 
@@ -1012,6 +1026,18 @@ def run(args):
     profile = load_profile(getattr(args, "profile", None))
     bpr_table = parse_bpr_table(getattr(args, "bpr_params", None), default_alpha, default_beta, profile=profile)
     first_thru_node = max(1, int(getattr(args, "first_thru_node", 1) or 1))
+    # AR-13: auto-discover sibling meta.json first_thru_node if caller left default 1
+    if first_thru_node == 1 and network_path and os.path.isfile(network_path):
+        sib_meta = os.path.join(os.path.dirname(os.path.abspath(network_path)), "meta.json")
+        if os.path.isfile(sib_meta):
+            try:
+                with open(sib_meta, "r", encoding="utf-8-sig") as mfh:
+                    md = json.load(mfh)
+                ftn_meta = int(md.get("first_thru_node") or 1)
+                if ftn_meta > 1:
+                    first_thru_node = ftn_meta
+            except Exception:
+                pass
 
     default_cap = float(args.capacity)
     link_caps = []
@@ -1330,6 +1356,21 @@ def run(args):
     diagnostics = build_diagnostics(
         records, connector_records, disconnected_pairs, unassigned_trips, assigned_trips, taz_zones=taz_zones
     )
+    # AR-14 / AR-15 guards in tc_analysis
+    analysis_warnings = list(diagnostics.get("warnings") or [])
+    zone_parity = None
+    if taz_zones and od_info.get("mode") == "zones" and od_info.get("zones"):
+        from .taz import check_taz_od_parity
+        zone_parity = check_taz_od_parity([z.get("id") for z in taz_zones], od_info["zones"])
+        if zone_parity.get("warning"):
+            analysis_warnings.append(zone_parity["warning"])
+    if od_info.get("pairs") and not od_resolved and any(float(p.get("trips", 0) or 0) > 0 for p in od_info["pairs"]):
+        raise ValueError(
+            f"od_zero_matched_demand: OD file had {len(od_info['pairs'])} pairs but 0 matched graph zones/nodes "
+            f"(disconnected={len(disconnected_pairs)})"
+        )
+    if analysis_warnings:
+        diagnostics["warnings"] = analysis_warnings
 
     zero = [r["ID"] for r in records if r["FLOW"] <= 0]
     payload = {
@@ -1372,6 +1413,10 @@ def run(args):
     }
     if ue_meta is not None:
         payload["ue"] = ue_meta
+    if zone_parity is not None:
+        payload["zone_parity"] = zone_parity
+    if analysis_warnings:
+        payload["warnings"] = analysis_warnings
     if fratar_report is not None:
         payload["fratar"] = {k: v for k, v in fratar_report.items() if k != "od_matrix"}
     if od_info.get("omx_meta"):

@@ -30,7 +30,7 @@ except ImportError as _exc:
         "Install dependencies via: pip install -r requirements.txt (or pip install -e .)"
     ) from _exc
 
-from .assignment import SUPPORTED_METHODS, TrafficAssignment, assign_project, backend_info
+from .assignment import SUPPORTED_METHODS, TrafficAssignment, assign_project, assign_project_multiclass, backend_info
 from .demand import (
     DEFAULT_LAND_USE_RATES,
     compute_skim_matrix,
@@ -64,15 +64,19 @@ from .features import (
 )
 from .graph import CSRGraph, has_scipy_csgraph
 from .network_builder import (
+    audit_topology_connectivity,
     build_clean_network,
     consolidate_complex_intersections,
     infer_missing_attributes,
     prune_dangling_stubs,
+    snap_bundle_endpoints,
     split_planar_intersections,
 )
 from .omx import OMX_VERSION, OMXFile, detect_omx_backend, has_h5py, open_omx
+from .odme import calibrate_od_matrix
 from .pipeline import run_analysis
 from .project import SCHEMA_VERSION, TrafficProject
+from .validation import load_observed_counts, validate_link_flows, validate_project_run
 from .schema import (
     SCHEMA_CONTRACT_VERSION,
     ConnectorRecord,
@@ -92,7 +96,7 @@ from .schema import (
     validate_bundle,
 )
 from .staging import atomic_write_files
-from .taz import run_taz
+from .taz import check_taz_od_parity, remap_od_by_overlap, run_taz
 
 __all__ = [
     "SCHEMA_VERSION",
@@ -119,6 +123,8 @@ __all__ = [
     "validate_bundle",
     "export_gmns",
     "build_clean_network",
+    "audit_topology_connectivity",
+    "snap_bundle_endpoints",
     "infer_missing_attributes",
     "split_planar_intersections",
     "prune_dangling_stubs",
@@ -140,6 +146,7 @@ __all__ = [
     "has_scipy_csgraph",
     "TrafficAssignment",
     "assign_project",
+    "assign_project_multiclass",
     "backend_info",
     "klass_rank",
     "compute_feature_checksum",
@@ -155,6 +162,12 @@ __all__ = [
     "load_profile",
     "load_scorer",
     "atomic_write_files",
+    "check_taz_od_parity",
+    "remap_od_by_overlap",
+    "load_observed_counts",
+    "validate_link_flows",
+    "validate_project_run",
+    "calibrate_od_matrix",
     "run_taz",
     "run_analysis",
 ]

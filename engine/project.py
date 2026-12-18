@@ -182,6 +182,15 @@ CREATE TABLE IF NOT EXISTS link_flows (
     PRIMARY KEY(run_id, link_id)
 );
 
+CREATE TABLE IF NOT EXISTS turn_penalties (
+    from_link TEXT NOT NULL REFERENCES links(link_id) ON DELETE CASCADE,
+    to_link TEXT NOT NULL REFERENCES links(link_id) ON DELETE CASCADE,
+    penalty_sec REAL NOT NULL DEFAULT 0.0 CHECK(penalty_sec >= 0.0),
+    prohibited INTEGER NOT NULL DEFAULT 0 CHECK(prohibited IN (0, 1)),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(from_link, to_link)
+);
+
 CREATE INDEX IF NOT EXISTS idx_links_ab ON links(a_node, b_node);
 CREATE INDEX IF NOT EXISTS idx_links_klass ON links(klass);
 CREATE INDEX IF NOT EXISTS idx_connectors_zone ON connectors(zone_id);
@@ -748,21 +757,48 @@ class TrafficProject:
         connector_speed: float = 20.0,
         connector_capacity: float = 1500.0,
         connector_penalty_min: float = 0.0,
-        first_thru_node: int = 1,
+        first_thru_node: int | None = None,
+        allow_centroid_thru: bool = False,
     ) -> dict[str, Any]:
         """Persist a canonical `engine.schema.NetworkBundle` into SQLite inside one transaction."""
         now = _utc_now()
+        if first_thru_node is None:
+            meta_ftn = (bundle.metadata or {}).get("meta_first_thru_node")
+            eff_ftn = int(meta_ftn) if meta_ftn is not None else 1
+        else:
+            eff_ftn = int(first_thru_node)
+
+        # AR-13: detect nodes whose incident links are exclusively Connector links
+        node_inc_classes: dict[int, set[str]] = {}
+        for lk in bundle.links:
+            rc_val = lk.road_class.value if hasattr(lk.road_class, "value") else str(lk.road_class).lower()
+            node_inc_classes.setdefault(lk.a_node, set()).add(rc_val)
+            node_inc_classes.setdefault(lk.b_node, set()).add(rc_val)
+
+        auto_blocked_centroids = 0
         with self.conn:
             for nid in sorted(bundle.nodes):
                 n = bundle.nodes[nid]
-                is_thru = 0 if (first_thru_node > 1 and nid < first_thru_node) else (1 if n.is_thru else 0)
+                inc = node_inc_classes.get(nid)
+                conn_only = bool(inc) and all(rc == "connector" for rc in inc)
+                is_centroid = bool(n.is_centroid or conn_only or (eff_ftn > 1 and nid < eff_ftn))
+                if not allow_centroid_thru and (conn_only or n.is_centroid):
+                    is_thru = 0
+                    if conn_only:
+                        auto_blocked_centroids += 1
+                elif eff_ftn > 1 and nid < eff_ftn:
+                    is_thru = 0
+                else:
+                    is_thru = 1 if n.is_thru else 0
                 self.conn.execute(
                     """
                     INSERT INTO nodes(node_id, x, y, is_centroid, is_external, is_thru, zone_id, name, updated_at)
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(node_id) DO UPDATE SET x=excluded.x, y=excluded.y, is_thru=excluded.is_thru, updated_at=excluded.updated_at
+                    ON CONFLICT(node_id) DO UPDATE SET
+                        x=excluded.x, y=excluded.y, is_centroid=excluded.is_centroid,
+                        is_thru=excluded.is_thru, updated_at=excluded.updated_at
                     """,
-                    (nid, n.x, n.y, 1 if n.is_centroid else 0, 1 if n.is_external else 0, is_thru, n.zone_id, n.name, now),
+                    (nid, n.x, n.y, 1 if is_centroid else 0, 1 if n.is_external else 0, is_thru, n.zone_id, n.name, now),
                 )
             for lk in bundle.links:
                 a_val = float(lk.bpr_alpha) if lk.bpr_alpha is not None else float(default_alpha)
@@ -853,7 +889,7 @@ class TrafficProject:
             self.conn.execute(
                 "INSERT INTO project_meta(key, value) VALUES ('first_thru_node', ?) "
                 "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
-                (str(int(first_thru_node)),),
+                (str(int(eff_ftn)),),
             )
             self.conn.execute(
                 "INSERT INTO project_meta(key, value) VALUES ('explicit_topology', ?) "
@@ -861,7 +897,17 @@ class TrafficProject:
                 ("1" if bundle.explicit_topology else "0",),
             )
 
-        return {
+        from .network_builder import audit_topology_connectivity
+        conn_audit = audit_topology_connectivity(bundle)
+        warnings: list[str] = []
+        if conn_audit.get("needs_snapping"):
+            warnings.append(
+                f"network_severely_fragmented: {conn_audit['components']} components "
+                f"(largest={conn_audit['largest_comp_nodes']}/{conn_audit['active_nodes']} nodes, "
+                f"ratio={conn_audit['largest_comp_ratio']}); pass auto_snap=true or snap_m=15 to stitch endpoint gaps"
+            )
+
+        out = {
             "ok": True,
             "db_path": self.db_path,
             "nodes": len(bundle.nodes),
@@ -869,7 +915,13 @@ class TrafficProject:
             "zones": zones_inserted,
             "connectors": conns_inserted,
             "explicit_topology": bundle.explicit_topology,
+            "first_thru_node": eff_ftn,
+            "auto_blocked_centroids": auto_blocked_centroids,
+            "connectivity": conn_audit,
         }
+        if warnings:
+            out["warnings"] = warnings
+        return out
 
     def import_from_network_and_taz(
         self,
@@ -884,9 +936,12 @@ class TrafficProject:
         connector_speed: float = 20.0,
         connector_capacity: float = 1500.0,
         connector_penalty_min: float = 0.0,
-        first_thru_node: int = 1,
+        first_thru_node: int | None = None,
+        snap_m: float = 0.0,
+        auto_snap: bool = False,
     ) -> dict[str, Any]:
         """Load JSON/GeoJSON/GMNS network + optional make_taz JSON bundle into SQLite via canonical `load_network`."""
+        from .network_builder import auto_snap_bundle_if_fragmented
         from .schema import load_network
 
         src = network_path if network_path else taz_path
@@ -899,7 +954,10 @@ class TrafficProject:
             default_capacity=default_capacity,
             one_way=one_way,
         )
-        return self.import_bundle(
+        bundle, snap_report = auto_snap_bundle_if_fragmented(
+            bundle, snap_m=float(snap_m or 0.0), auto_snap=bool(auto_snap)
+        )
+        imp = self.import_bundle(
             bundle,
             default_alpha=default_alpha,
             default_beta=default_beta,
@@ -908,11 +966,84 @@ class TrafficProject:
             connector_penalty_min=connector_penalty_min,
             first_thru_node=first_thru_node,
         )
+        if snap_report is not None:
+            imp["snapping"] = snap_report
+        return imp
 
     # ------------------------------------------------------------------ Graph & Persistence
 
-    def to_csr_graph(self, *, first_thru_node: int | None = None, directional_bpr: bool = False):
-        """Construct an in-memory CSRGraph directly from SQLite tables (zero JSON roundtrip)."""
+    def set_turn_penalties(self, turns: Iterable[dict[str, Any]]) -> int:
+        """Persist static turn penalties / prohibited turns into SQLite `turn_penalties`."""
+        now = _utc_now()
+        cnt = 0
+        with self.conn:
+            for item in turns:
+                fl = str(item.get("from_link") or "").strip()
+                tl = str(item.get("to_link") or "").strip()
+                if not fl or not tl:
+                    continue
+                pen = max(0.0, float(item.get("penalty_sec", 0.0) or 0.0))
+                proh = 1 if bool(item.get("prohibited", False)) else 0
+                self.conn.execute(
+                    """
+                    INSERT INTO turn_penalties(from_link, to_link, penalty_sec, prohibited, updated_at)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(from_link, to_link) DO UPDATE SET
+                        penalty_sec = excluded.penalty_sec,
+                        prohibited = excluded.prohibited,
+                        updated_at = excluded.updated_at
+                    """,
+                    (fl, tl, pen, proh, now),
+                )
+                cnt += 1
+        return cnt
+
+    def load_run_arc_flows(self, graph, run_id: int | None = None):
+        """Reconstruct a warm-start arc-flow vector & OD metadata aligned with `graph` from `assignment_runs`."""
+        import numpy as np
+
+        if run_id is None:
+            row = self.conn.execute("SELECT run_id, metadata_json FROM assignment_runs ORDER BY run_id DESC LIMIT 1").fetchone()
+        else:
+            row = self.conn.execute("SELECT run_id, metadata_json FROM assignment_runs WHERE run_id = ?", (int(run_id),)).fetchone()
+        if not row:
+            return None, {}
+        rid = int(row["run_id"])
+        meta = {}
+        try:
+            meta = json.loads(row["metadata_json"] or "{}")
+        except Exception:
+            meta = {}
+        flow_map = {
+            str(r["link_id"]): (float(r["flow_ab"]), float(r["flow_ba"]))
+            for r in self.conn.execute("SELECT link_id, flow_ab, flow_ba FROM link_flows WHERE run_id = ?", (rid,)).fetchall()
+        }
+        if not flow_map:
+            return None, meta
+        x_arc = np.zeros(graph.n_arcs, dtype=np.float64)
+        for aidx in range(graph.n_arcs):
+            eidx = int(graph.arc_to_edge[aidx])
+            if graph.edge_is_connector[eidx]:
+                continue
+            lid = graph.edge_link_ids[eidx]
+            pair = flow_map.get(lid)
+            if pair is not None:
+                x_arc[aidx] = pair[0] if bool(graph.arc_is_fwd[aidx]) else pair[1]
+        return x_arc, meta
+
+    def to_csr_graph(
+        self,
+        *,
+        first_thru_node: int | None = None,
+        directional_bpr: bool = False,
+        turns: Iterable[dict[str, Any]] | None = None,
+    ):
+        """Construct an in-memory CSRGraph directly from SQLite tables (zero JSON roundtrip).
+
+        When `turns` (or rows in `turn_penalties`) are present, performs selective turn-node expansion
+        ONLY at turn-controlled intersections (zero overhead elsewhere), supporting both fixed turn
+        penalties (`penalty_sec`) and strict prohibited turns (`prohibited=True`).
+        """
         from .graph import CSRGraph
 
         if first_thru_node is None:
@@ -935,8 +1066,22 @@ class TrafficProject:
             """
         ).fetchall()
 
-        node_keys = [("node", int(r["node_id"])) for r in node_rows]
-        thru_flags = {
+        # Merge persisted SQLite turn_penalties with explicit call-level `turns`
+        turn_rules: dict[tuple[str, str], tuple[float, bool]] = {}
+        try:
+            for tr in self.conn.execute("SELECT from_link, to_link, penalty_sec, prohibited FROM turn_penalties").fetchall():
+                turn_rules[(str(tr["from_link"]), str(tr["to_link"]))] = (float(tr["penalty_sec"]), bool(tr["prohibited"]))
+        except sqlite3.OperationalError:
+            pass
+        if turns:
+            for item in turns:
+                fl = str(item.get("from_link") or "").strip()
+                tl = str(item.get("to_link") or "").strip()
+                if fl and tl:
+                    turn_rules[(fl, tl)] = (max(0.0, float(item.get("penalty_sec", 0.0) or 0.0)), bool(item.get("prohibited", False)))
+
+        node_keys: list[Any] = [("node", int(r["node_id"])) for r in node_rows]
+        thru_flags: dict[Any, bool] = {
             ("node", int(r["node_id"])): bool(r["is_thru"]) and int(r["node_id"]) >= int(first_thru_node)
             for r in node_rows
         }
@@ -945,30 +1090,171 @@ class TrafficProject:
             node_keys.append(zk)
             thru_flags[zk] = False
 
+        # Identify physical intersection nodes that require selective turn expansion
+        link_endpoints: dict[str, tuple[int, int]] = {
+            str(r["link_id"]): (int(r["a_node"]), int(r["b_node"])) for r in link_rows
+        }
+        turn_nodes: set[int] = set()
+        for (fl, tl) in turn_rules:
+            if fl in link_endpoints and tl in link_endpoints:
+                common = set(link_endpoints[fl]) & set(link_endpoints[tl])
+                turn_nodes.update(common)
+
         edges: list[dict[str, Any]] = []
-        for r in link_rows:
-            if r["free_flow_time_min"] is not None:
-                t0_sec = float(r["free_flow_time_min"]) * 60.0
-            else:
-                t0_sec = float(r["length_m"]) / (float(r["speed_kmh"]) * 1000.0 / 3600.0)
-            direction = int(r["direction"])
-            u = ("node", int(r["a_node"]))
-            v = ("node", int(r["b_node"]))
-            if direction == -1:
-                u, v = v, u
-            edges.append({
-                "link_id": str(r["link_id"]),
-                "u": u,
-                "v": v,
-                "one_way": direction != 0,
-                "t0_sec": max(t0_sec, 1e-6),
-                "capacity": float(r["capacity"]),
-                "alpha": float(r["bpr_alpha"]),
-                "beta": float(r["bpr_beta"]),
-                "klass": str(r["klass"]),
-                "length_m": float(r["length_m"]),
-                "is_connector": False,
-            })
+        if not turn_nodes:
+            for r in link_rows:
+                if r["free_flow_time_min"] is not None:
+                    t0_sec = float(r["free_flow_time_min"]) * 60.0
+                else:
+                    t0_sec = float(r["length_m"]) / (float(r["speed_kmh"]) * 1000.0 / 3600.0)
+                direction = int(r["direction"])
+                u = ("node", int(r["a_node"]))
+                v = ("node", int(r["b_node"]))
+                if direction == -1:
+                    u, v = v, u
+                edges.append({
+                    "link_id": str(r["link_id"]),
+                    "u": u,
+                    "v": v,
+                    "one_way": direction != 0,
+                    "t0_sec": max(t0_sec, 1e-6),
+                    "capacity": float(r["capacity"]),
+                    "alpha": float(r["bpr_alpha"]),
+                    "beta": float(r["bpr_beta"]),
+                    "klass": str(r["klass"]),
+                    "length_m": float(r["length_m"]),
+                    "is_connector": False,
+                })
+        else:
+            # Selective turn-node expansion at `turn_nodes`:
+            # - Every arc entering v in turn_nodes terminates at ("turn_in", v, link_id)
+            # - Every arc leaving v in turn_nodes starts at ("turn_out", v, link_id)
+            # - Physical ("node", v) becomes non-through so traffic CANNOT bypass turn rules
+            # - Zero-cost access/egress virtual links keep ("node", v) valid as origin/destination
+            in_links_by_v: dict[int, list[str]] = {v: [] for v in turn_nodes}
+            out_links_by_v: dict[int, list[str]] = {v: [] for v in turn_nodes}
+            for v in turn_nodes:
+                thru_flags[("node", v)] = False
+
+            for r in link_rows:
+                lid = str(r["link_id"])
+                if r["free_flow_time_min"] is not None:
+                    t0_sec = float(r["free_flow_time_min"]) * 60.0
+                else:
+                    t0_sec = float(r["length_m"]) / (float(r["speed_kmh"]) * 1000.0 / 3600.0)
+                direction = int(r["direction"])
+                a_id, b_id = int(r["a_node"]), int(r["b_node"])
+                if direction == -1:
+                    a_id, b_id = b_id, a_id
+                is_ow = direction != 0
+
+                if a_id not in turn_nodes and b_id not in turn_nodes:
+                    edges.append({
+                        "link_id": lid,
+                        "u": ("node", a_id),
+                        "v": ("node", b_id),
+                        "one_way": is_ow,
+                        "t0_sec": max(t0_sec, 1e-6),
+                        "capacity": float(r["capacity"]),
+                        "alpha": float(r["bpr_alpha"]),
+                        "beta": float(r["bpr_beta"]),
+                        "klass": str(r["klass"]),
+                        "length_m": float(r["length_m"]),
+                        "is_connector": False,
+                    })
+                else:
+                    # Emit directed forward arc (and reverse arc if two-way) with virtual turn endpoints
+                    cap_val = float(r["capacity"])
+                    cap_dir = cap_val if is_ow else max(cap_val * 0.5, 1.0)
+                    u_fwd = ("turn_out", a_id, lid) if a_id in turn_nodes else ("node", a_id)
+                    v_fwd = ("turn_in", b_id, lid) if b_id in turn_nodes else ("node", b_id)
+                    if a_id in turn_nodes:
+                        out_links_by_v[a_id].append(lid)
+                    if b_id in turn_nodes:
+                        in_links_by_v[b_id].append(lid)
+                    edges.append({
+                        "link_id": lid,
+                        "u": u_fwd,
+                        "v": v_fwd,
+                        "one_way": True,
+                        "t0_sec": max(t0_sec, 1e-6),
+                        "capacity": cap_dir if directional_bpr else cap_val,
+                        "alpha": float(r["bpr_alpha"]),
+                        "beta": float(r["bpr_beta"]),
+                        "klass": str(r["klass"]),
+                        "length_m": float(r["length_m"]),
+                        "is_connector": False,
+                    })
+                    if not is_ow:
+                        u_bwd = ("turn_out", b_id, lid) if b_id in turn_nodes else ("node", b_id)
+                        v_bwd = ("turn_in", a_id, lid) if a_id in turn_nodes else ("node", a_id)
+                        if b_id in turn_nodes:
+                            out_links_by_v[b_id].append(lid)
+                        if a_id in turn_nodes:
+                            in_links_by_v[a_id].append(lid)
+                        edges.append({
+                            "link_id": f"{lid}__REV",
+                            "u": u_bwd,
+                            "v": v_bwd,
+                            "one_way": True,
+                            "t0_sec": max(t0_sec, 1e-6),
+                            "capacity": cap_dir if directional_bpr else cap_val,
+                            "alpha": float(r["bpr_alpha"]),
+                            "beta": float(r["bpr_beta"]),
+                            "klass": str(r["klass"]),
+                            "length_m": float(r["length_m"]),
+                            "is_connector": False,
+                        })
+
+            # Wire allowed turn movements + origin/dest zero-cost connectors at each turn_node
+            t_idx = 0
+            for v in sorted(turn_nodes):
+                ins = sorted(set(in_links_by_v[v]))
+                outs = sorted(set(out_links_by_v[v]))
+                nv = ("node", v)
+                for fl in ins:
+                    ink = ("turn_in", v, fl)
+                    node_keys.append(ink)
+                    thru_flags[ink] = True
+                    # Arrival to physical destination node v (0 penalty)
+                    t_idx += 1
+                    edges.append({
+                        "link_id": f"TURN_ARR_{t_idx}",
+                        "u": ink, "v": nv, "one_way": True,
+                        "t0_sec": 1e-6, "capacity": 1e9, "alpha": 0.0, "beta": 1.0,
+                        "klass": "turn_virtual", "length_m": 1.0, "is_connector": True,
+                    })
+                for tl in outs:
+                    outk = ("turn_out", v, tl)
+                    node_keys.append(outk)
+                    thru_flags[outk] = True
+                    # Departure from physical origin node v (0 penalty)
+                    t_idx += 1
+                    edges.append({
+                        "link_id": f"TURN_DEP_{t_idx}",
+                        "u": nv, "v": outk, "one_way": True,
+                        "t0_sec": 1e-6, "capacity": 1e9, "alpha": 0.0, "beta": 1.0,
+                        "klass": "turn_virtual", "length_m": 1.0, "is_connector": True,
+                    })
+                for fl in ins:
+                    for tl in outs:
+                        pen_sec, proh = turn_rules.get((fl, tl), (0.0, False))
+                        if proh:
+                            continue
+                        t_idx += 1
+                        edges.append({
+                            "link_id": f"TURN_MOV_{v}_{fl}_{tl}",
+                            "u": ("turn_in", v, fl),
+                            "v": ("turn_out", v, tl),
+                            "one_way": True,
+                            "t0_sec": max(float(pen_sec), 1e-6),
+                            "capacity": 1e9,
+                            "alpha": 0.0,
+                            "beta": 1.0,
+                            "klass": "turn_movement",
+                            "length_m": 1.0,
+                            "is_connector": True,
+                        })
 
         for c in conn_rows:
             zk = ("zone", int(c["zone_id"]))

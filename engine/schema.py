@@ -900,6 +900,41 @@ def load_network(
             is_external=bool(c.get("is_external")),
         ))
 
+    # AR-13 guard: auto-detect Connector-only nodes as non-through centroids & probe sibling meta.json
+    node_inc_classes: dict[int, set[RoadClass]] = {}
+    for lk in links:
+        node_inc_classes.setdefault(lk.a_node, set()).add(lk.road_class)
+        node_inc_classes.setdefault(lk.b_node, set()).add(lk.road_class)
+    auto_blocked_centroids = 0
+    for nid, n in nodes.items():
+        inc = node_inc_classes.get(nid)
+        if inc and all(rc == RoadClass.CONNECTOR for rc in inc):
+            n.is_centroid = True
+            n.is_thru = False
+            auto_blocked_centroids += 1
+
+    meta_ftn: int | None = None
+    if isinstance(source, str) and os.path.isfile(source):
+        sib_meta = os.path.join(os.path.dirname(os.path.abspath(source)), "meta.json")
+        if os.path.isfile(sib_meta):
+            try:
+                with open(sib_meta, "r", encoding="utf-8-sig") as mfh:
+                    md = json.load(mfh)
+                if isinstance(md, dict) and md.get("first_thru_node") is not None:
+                    ftn_val = _parse_int(md.get("first_thru_node"))
+                    if ftn_val is not None and ftn_val > 1:
+                        meta_ftn = ftn_val
+            except Exception:
+                meta_ftn = None
+
+    bundle_meta: dict[str, Any] = {
+        "source": src_hint,
+        "length_sources": sorted(length_sources),
+        "auto_blocked_centroids": auto_blocked_centroids,
+    }
+    if meta_ftn is not None:
+        bundle_meta["meta_first_thru_node"] = meta_ftn
+
     return NetworkBundle(
         nodes=nodes,
         links=links,
@@ -907,7 +942,7 @@ def load_network(
         connectors=connectors,
         explicit_topology=explicit,
         source_format=src_format,
-        metadata={"source": src_hint, "length_sources": sorted(length_sources)},
+        metadata=bundle_meta,
     )
 
 

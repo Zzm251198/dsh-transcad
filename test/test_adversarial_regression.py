@@ -500,6 +500,403 @@ class TestAdversarialRegression(unittest.TestCase):
         self.assertIn("local_planar_attr_m", b.metadata["length_sources"])
         self.assertIn("attr_km", b.metadata["length_sources"])
 
+    def test_ar11_and_ar12_taz_non_degenerate_connectors_and_gapped_roads_snapping(self):
+        """AR-11 & AR-12: connectors.shp must never emit zero-length lines (TransCAD drops them),
+        and faces_from_roads must recover closed blocks when digitized roads have ~5-15m corner gaps."""
+        import math
+        import struct
+        from engine.taz import emit_taz_bundle, faces_from_roads
+
+        # AR-12: 4-link square block with 5 m corner gaps (~4.5e-5 deg) that fails exact polygonization
+        gap = 4.5e-5
+        gapped_roads = [
+            {"id": "E1", "klass": "Arterial", "pts": [(114.0500, 22.5400), (114.0550 - gap, 22.5400)]},
+            {"id": "E2", "klass": "Arterial", "pts": [(114.0550, 22.5400 + gap), (114.0550, 22.5450 - gap)]},
+            {"id": "E3", "klass": "Arterial", "pts": [(114.0550 - gap, 22.5450), (114.0500 + gap, 22.5450)]},
+            {"id": "E4", "klass": "Arterial", "pts": [(114.0500, 22.5450 - gap), (114.0500, 22.5400 + gap)]},
+        ]
+        zones = faces_from_roads(gapped_roads)
+        self.assertEqual(len(zones), 1, f"expected 1 recovered block from gapped roads, got {len(zones)}")
+        self.assertEqual(zones[0].get("_auto_snapped_m"), 15.0)
+
+        # AR-11: emit_taz_bundle nudges zero-length connector geometry in _connectors.shp
+        with tempfile.TemporaryDirectory(prefix="dsh-ar11-") as td:
+            stem = os.path.join(td, "t")
+            z = zones[0]
+            cx, cy = z["cx"], z["cy"]
+            conns = [
+                {
+                    "zone_id": 1,
+                    "from": [cx, cy],
+                    "to": [cx, cy],
+                    "link_id": "E1",
+                    "link_rid": 1,
+                    "link_klass": "Local",
+                    "len_km": 0.0,
+                    "is_external": False,
+                    "mid_link": True,
+                    "avoided_fallback": False,
+                }
+            ]
+            rep = emit_taz_bundle(stem, zones, gapped_roads, conns, {})
+            self.assertEqual(rep["connector_stats"]["degenerate_nudged_count"], 1)
+            with open(stem + "_connectors.shp", "rb") as fh:
+                raw = fh.read()
+            # First record starts at offset 100 + 8 (record header) + 4 (type) + 32 (bbox) + 8 (nparts/npts) + 4 (part0) = 156
+            x0, y0, x1, y1 = struct.unpack("<4d", raw[156 : 156 + 32])
+            self.assertGreater(math.hypot(x1 - x0, y1 - y0), 2e-5)
+
+    def test_ar13_auto_centroid_through_traffic_guard(self):
+        """AR-13: Anaheim built WITHOUT explicit first_thru_node must auto-block Connector-only centroids
+        (even when roads.geojson is copied standalone without meta.json) and match Golden accuracy."""
+        import shutil
+        from engine.assignment import assign_project
+        from engine.schema import load_od
+
+        ana_dir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "02_anaheim")
+        with tempfile.TemporaryDirectory(prefix="dsh-ar13-") as td:
+            # Copy ONLY roads.geojson (no sibling meta.json) to prove pure topology detection works!
+            lone_roads = os.path.join(td, "anaheim_alone.geojson")
+            shutil.copy2(os.path.join(ana_dir, "roads.geojson"), lone_roads)
+            db_p = os.path.join(td, "ana.sqlite")
+            with TrafficProject(db_p) as proj:
+                imp = proj.import_from_network_and_taz(network_path=lone_roads, one_way=True)
+                self.assertEqual(imp["auto_blocked_centroids"], 38)
+                omx = load_od(os.path.join(ana_dir, "od_pairs.json"))
+                res = assign_project(proj, omx, method="bfw", rel_gap_tol=1e-4, max_iter=120)
+            self.assertTrue(res["converged"])
+            # Literature exact Beckmann objective for Anaheim is 1,286,032.171242
+            rel_err = abs(res["beckmann_objective_min"] - 1286032.171242) / 1286032.171242
+            self.assertLess(rel_err, 5e-4, f"Anaheim Beckmann err too high without first_thru_node: {rel_err}")
+
+    def test_ar14_od_aliases_and_zero_demand_fail_loud(self):
+        """AR-14: from_node/to_node aliases work, bare node IDs resolve, and invalid/unmatched OD fails loud."""
+        from engine.assignment import TrafficAssignment, assign_project
+        from engine.schema import load_od
+
+        with tempfile.TemporaryDirectory(prefix="dsh-ar14-") as td:
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td}):
+                net = {
+                    "nodes": {"1": [114.0, 22.5], "2": [114.05, 22.5]},
+                    "links": [{"id": "L1", "from": "1", "to": "2", "klass": "Arterial", "capacity": 2000, "speed": 60}],
+                }
+                db_p = os.path.join(td, "n.sqlite")
+                with TrafficProject(db_p) as proj:
+                    proj.import_bundle(load_network(net))
+                    # 1. Bare integer OD triples resolve cleanly via TrafficAssignment.execute
+                    g = proj.to_csr_graph()
+                    r_bare = TrafficAssignment(g, method="bfw").execute([(1, 2, 500.0)])
+                    self.assertAlmostEqual(r_bare["total_flow"], 500.0, places=1)
+                    # 2. Completely unmatched OD triples fail loud instead of silent total_flow=0.0
+                    with self.assertRaises(ValueError) as ctx_unm:
+                        TrafficAssignment(g, method="bfw").execute([(998, 999, 500.0)])
+                    self.assertIn("od_zero_matched_demand", str(ctx_unm.exception))
+
+                # 3. from_node / to_node JSON keys work cleanly in tc_project(action="assign")
+                od_ok = os.path.join(td, "od_node_keys.json")
+                with open(od_ok, "w", encoding="utf-8") as fh:
+                    json.dump({"pairs": [{"from_node": 1, "to_node": 2, "trips": 400.0}]}, fh)
+                res_ok = modeling.tool_project({"action": "assign", "project": db_p, "od": od_ok, "method": "bfw"})
+                self.assertTrue(res_ok["ok"], res_ok)
+                self.assertAlmostEqual(res_ok["total_flow"], 400.0, places=1)
+
+                # 4. Unrecognized keys in OD JSON fail loud with ok=False and kind=od_zero_matched_demand
+                od_bad = os.path.join(td, "od_bad_keys.json")
+                with open(od_bad, "w", encoding="utf-8") as fh:
+                    json.dump({"pairs": [{"src_x": 1, "dst_y": 2, "trips": 400.0}]}, fh)
+                res_bad = modeling.tool_project({"action": "assign", "project": db_p, "od": od_bad, "method": "bfw"})
+                self.assertFalse(res_bad["ok"])
+                self.assertEqual(res_bad["kind"], "od_zero_matched_demand")
+
+    def test_ar15_taz_od_parity_and_spatial_crosswalk(self):
+        """AR-15: mismatched TAZ vs OD raises explicit zone_id_mismatch warning, and remap_od conserves total trips."""
+        from engine.taz import check_taz_od_parity, remap_od_by_overlap
+
+        p = check_taz_od_parity(list(range(1, 23)), list(range(1, 14)))
+        self.assertFalse(p["ok"])
+        self.assertIn("zone_id_mismatch", p["warning"])
+
+        # Spatial crosswalk: 2 large source rectangles -> 4 quadrant target rectangles
+        src_zones = [
+            {"id": 1, "ring": [(0.0, 0.0), (1.0, 0.0), (1.0, 2.0), (0.0, 2.0), (0.0, 0.0)]},
+            {"id": 2, "ring": [(1.0, 0.0), (2.0, 0.0), (2.0, 2.0), (1.0, 2.0), (1.0, 0.0)]},
+        ]
+        dst_zones = [
+            {"id": 10, "ring": [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)]},
+            {"id": 11, "ring": [(0.0, 1.0), (1.0, 1.0), (1.0, 2.0), (0.0, 2.0), (0.0, 1.0)]},
+            {"id": 20, "ring": [(1.0, 0.0), (2.0, 0.0), (2.0, 1.0), (1.0, 1.0), (1.0, 0.0)]},
+            {"id": 21, "ring": [(1.0, 1.0), (2.0, 1.0), (2.0, 2.0), (1.0, 2.0), (1.0, 1.0)]},
+        ]
+        omx_in = OMXFile(shape=(2, 2))
+        omx_in.add_matrix("trips", np.array([[0.0, 1000.0], [600.0, 0.0]]))
+        omx_in.add_lookup("zone_id", [1, 2])
+        rem = remap_od_by_overlap(src_zones, dst_zones, omx_in)
+        self.assertTrue(rem["ok"])
+        self.assertEqual(rem["dst_zones"], 4)
+        self.assertAlmostEqual(rem["src_total_trips"], 1600.0, places=3)
+        self.assertAlmostEqual(rem["dst_total_trips"], 1600.0, places=3)
+        self.assertLess(rem["conservation_error"], 1e-4)
+        # Each of the 4 cross pairs from left half to right half gets 1000/4 = 250 trips
+        mat_out = rem["omx"].get_matrix("trips")
+        self.assertAlmostEqual(float(mat_out[0, 2]), 250.0, delta=5.0)
+
+    def test_ar17_topology_connectivity_audit_and_endpoint_snapping(self):
+        """AR-17: fragmented gapped links are flagged by audit_topology_connectivity and stitched by snap_bundle_endpoints."""
+        from engine.network_builder import audit_topology_connectivity, snap_bundle_endpoints
+
+        gap = 5e-5  # ~5.5m corner gap
+        gapped_fc = {
+            "type": "FeatureCollection",
+            "features": [
+                {"type": "Feature", "properties": {"id": "L1", "klass": "Arterial"}, "geometry": {"type": "LineString", "coordinates": [[114.0500, 22.5400], [114.0550 - gap, 22.5400]]}},
+                {"type": "Feature", "properties": {"id": "L2", "klass": "Arterial"}, "geometry": {"type": "LineString", "coordinates": [[114.0550, 22.5400 + gap], [114.0550, 22.5450 - gap]]}},
+                {"type": "Feature", "properties": {"id": "L3", "klass": "Arterial"}, "geometry": {"type": "LineString", "coordinates": [[114.0550 - gap, 22.5450], [114.0500 + gap, 22.5450]]}},
+                {"type": "Feature", "properties": {"id": "L4", "klass": "Arterial"}, "geometry": {"type": "LineString", "coordinates": [[114.0500, 22.5450 - gap], [114.0500, 22.5400 + gap]]}},
+            ],
+        }
+        b = load_network(gapped_fc)
+        pre = audit_topology_connectivity(b)
+        self.assertEqual(pre["components"], 4)
+        self.assertTrue(pre["needs_snapping"])
+        snapped, rep = snap_bundle_endpoints(b, snap_m=15.0)
+        self.assertEqual(rep["after"]["components"], 1)
+        self.assertAlmostEqual(rep["after"]["largest_comp_ratio"], 1.0, places=4)
+        self.assertFalse(rep["after"]["needs_snapping"])
+
+    def test_ar16_connector_distinct_nodes_and_external_gateway(self):
+        """AR-16: external zones connect directly to nearest perimeter gateway (never >1km into interior Local),
+        and internal zones use distinct road nodes instead of collapsing k=2 onto 1 corner vertex."""
+        from engine.taz import run_taz
+
+        cbd = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "03_shenzhen_cbd_hierarchy")
+        with tempfile.TemporaryDirectory(prefix="dsh-ar16-conn-") as td:
+            stem = os.path.join(td, "cbd_auto.shp")
+            run_taz(
+                zones=os.path.join(cbd, "taz_reference.geojson"),
+                roads=os.path.join(cbd, "roads.geojson"),
+                profile="cbd_high_density",
+                scorer=os.path.join(REPO_ROOT, "profiles", "learned_scorers.json"),
+                out=stem,
+            )
+            with open(os.path.join(td, "cbd_auto.json"), encoding="utf-8") as fh:
+                state = json.loads(fh.read())
+            ext_conns = [c for c in state["connectors_data"] if c.get("is_external")]
+            self.assertEqual(len(ext_conns), 4)
+            # Every external station attaches to its nearest Arterial portal (~0.62-0.67 km, NOT >1.0 km Local!)
+            for ec in ext_conns:
+                self.assertLess(ec["len_km"], 0.80, f"external connector {ec} jumped too far inward")
+                self.assertNotEqual(ec["link_klass"], "Local")
+            # Internal zones with k=2 connectors must not collapse onto identical target coordinates
+            by_z = {}
+            for c in state["connectors_data"]:
+                if not c.get("is_external"):
+                    by_z.setdefault(c["zone_id"], []).append((round(c["to"][0], 5), round(c["to"][1], 5)))
+            for zid, pts in by_z.items():
+                self.assertEqual(len(set(pts)), len(pts), f"zone {zid} collapsed connectors to identical point: {pts}")
+
+    def test_p1_fhwa_validation_and_select_link_odme(self):
+        """P1: FHWA validate_link_flows + Select-Link bi-level ODME calibrate perturbed OD back over FHWA >=85% GEH<5."""
+        from engine.schema import load_od
+
+        sf_dir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "01_sioux_falls")
+        with tempfile.TemporaryDirectory(prefix="dsh-p1-odme-") as td:
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td, "TRANSCAD_ALLOWED_READ_DIRS": REPO_ROOT}):
+                db_p = os.path.join(td, "sf.sqlite")
+                with TrafficProject(db_p) as proj:
+                    proj.import_from_network_and_taz(network_path=os.path.join(sf_dir, "roads.geojson"), one_way=True)
+                    g = proj.to_csr_graph()
+                # Create perturbed prior OD (0.65x..1.35x random bias so before-ODME fails FHWA)
+                true_omx = load_od(os.path.join(sf_dir, "od_pairs.json"))
+                rng = np.random.default_rng(7)
+                T_true = true_omx.get_matrix("trips")
+                T_pert = T_true * rng.uniform(0.60, 1.40, size=T_true.shape)
+                np.fill_diagonal(T_pert, 0.0)
+                prior_omx = OMXFile(shape=T_true.shape)
+                prior_omx.add_matrix("trips", T_pert)
+                prior_omx.add_lookup("zone_id", true_omx.get_lookup())
+                prior_p = os.path.join(td, "prior.omx")
+                prior_omx.save(prior_p)
+
+                out_cal = os.path.join(td, "cal.omx")
+                res = modeling.tool_project({
+                    "action": "odme",
+                    "project": db_p,
+                    "omx": prior_p,
+                    "counts": os.path.join(sf_dir, "reference_ue_flows.csv"),
+                    "out": out_cal,
+                    "max_outer_iter": 8,
+                    "prior_weight": 0.005,
+                })
+                self.assertTrue(res["ok"], res)
+                self.assertTrue(os.path.isfile(out_cal))
+                before = res["before_validation"]
+                after = res["after_validation"]
+                self.assertLess(after["pct_rmse"], before["pct_rmse"] * 0.5, f"ODME did not cut %RMSE: {before} -> {after}")
+                self.assertGreaterEqual(after["geh_lt5_pct"], 85.0, f"ODME did not reach FHWA GEH<5>=85%: {after}")
+                self.assertGreater(after["r2"], 0.98)
+
+                # Also verify tc_project(action="validate", counts=...) on persisted ODME run
+                v_res = modeling.tool_project({
+                    "action": "validate",
+                    "project": db_p,
+                    "counts": os.path.join(sf_dir, "reference_ue_flows.csv"),
+                })
+                self.assertTrue(v_res["ok"], v_res)
+                self.assertTrue(v_res["fhwa_validation"]["fhwa_verdict"]["overall_pass"])
+
+    def test_p1_dual_direction_bandwidth_cartography(self):
+        """P1: tc_style_overlay(style='bandwidth') renders non-overlapping dual-direction offset bands + furniture."""
+        from server.tools import cartography
+
+        with tempfile.TemporaryDirectory(prefix="dsh-p1-bw-") as td:
+            with mock.patch.dict(os.environ, {"TRANSCAD_WORKDIR": td}):
+                fc = {
+                    "type": "FeatureCollection",
+                    "features": [
+                        {
+                            "type": "Feature",
+                            "properties": {"ID": "C1", "KLASS": "Arterial", "CAPACITY": 2000, "FLOW": 2600, "FLOW_AB": 1900, "FLOW_BA": 700, "VC": 1.3},
+                            "geometry": {"type": "LineString", "coordinates": [[114.0, 22.5], [114.04, 22.5]]},
+                        },
+                        {
+                            "type": "Feature",
+                            "properties": {"ID": "C2", "KLASS": "Collector", "CAPACITY": 1200, "FLOW": 900, "FLOW_AB": 450, "FLOW_BA": 450, "VC": 0.75},
+                            "geometry": {"type": "LineString", "coordinates": [[114.0, 22.5], [114.02, 22.52], [114.04, 22.5]]},
+                        },
+                    ],
+                }
+                gj = os.path.join(td, "flows.geojson")
+                with open(gj, "w", encoding="utf-8") as fh:
+                    json.dump(fc, fh)
+                png = os.path.join(td, "bw.png")
+                res = cartography.tool_style_overlay({
+                    "network": gj,
+                    "out": png,
+                    "style": "bandwidth",
+                    "title": "AM Peak Dual-Dir Flow",
+                    "width": 900,
+                    "height": 600,
+                })
+                self.assertTrue(res["ok"], res)
+                self.assertEqual(res["dual_bands_drawn"], 4)
+                self.assertTrue(res["cartographic_furniture"])
+                self.assertGreater(res["changed_pixels"], 3000)
+                self.assertTrue(os.path.isfile(png))
+
+    def test_p2_multiclass_ue_pce_vot_and_truck_exclusion(self):
+        """P2: Multi-Class UE enforces strict truck exclusion on Expressways and couples shared PCE BPR congestion."""
+        from engine.assignment import assign_project_multiclass
+
+        net = {
+            "nodes": {"1": [114.0, 22.5], "2": [114.04, 22.5], "3": [114.02, 22.515]},
+            "links": [
+                {"id": "EXP_MAIN", "from": "1", "to": "2", "klass": "Expressway", "lanes": 4, "capacity": 2000.0, "speed": 80.0},
+                {"id": "ART_A", "from": "1", "to": "3", "klass": "Arterial", "lanes": 4, "capacity": 1800.0, "speed": 50.0},
+                {"id": "ART_B", "from": "3", "to": "2", "klass": "Arterial", "lanes": 4, "capacity": 1800.0, "speed": 50.0},
+            ],
+        }
+        omx = OMXFile(shape=(2, 2))
+        omx.add_matrix("Car", np.array([[0.0, 1500.0], [0.0, 0.0]]))
+        omx.add_matrix("Truck", np.array([[0.0, 400.0], [0.0, 0.0]]))
+        omx.add_lookup("zone_id", [1, 2])
+        with TrafficProject(":memory:") as proj:
+            proj.import_bundle(load_network(net, one_way=True))
+            res = assign_project_multiclass(
+                proj,
+                omx,
+                [
+                    {"name": "Car", "core": "Car", "pce": 1.0, "vot": 1.0, "excluded_classes": []},
+                    {"name": "Truck", "core": "Truck", "pce": 2.5, "vot": 1.5, "excluded_classes": ["Expressway"]},
+                ],
+                method="bfw",
+                rel_gap_tol=1e-5,
+                save_run_name="mc_test",
+            )
+        self.assertTrue(res["ok"])
+        self.assertTrue(res["converged"])
+        self.assertTrue(res["multiclass"])
+        trk = res["classes"]["Truck"]
+        car = res["classes"]["Car"]
+        # Strict truck exclusion: 0.0 trucks on Expressway, all 400 trucks (=1000 PCE) on ART_A/ART_B
+        self.assertEqual(trk["excluded_links_count"], 1)
+        self.assertEqual(trk["excluded_links_flow"], 0.0)
+        self.assertNotIn("EXP_MAIN", trk["per_link_veh"])
+        self.assertAlmostEqual(trk["per_link_veh"]["ART_A"], 400.0, places=1)
+        # Total PCE on EXP_MAIN + ART_A must equal 1500 * 1.0 + 400 * 2.5 = 2500.0
+        by_id = {r["link_id"]: r["flow_tot"] for r in res["link_records"]}
+        self.assertAlmostEqual(by_id["EXP_MAIN"] + by_id["ART_A"], 2500.0, places=1)
+        # Cars must utilize EXP_MAIN heavily while Trucks carry 1000 PCE on Arterial
+        self.assertGreater(car["per_link_veh"].get("EXP_MAIN", 0.0), 1000.0)
+
+    def test_p2_static_turn_penalties_and_prohibited_turns(self):
+        """P2: selective turn-node expansion enforces prohibited turns (strictly 0 flow) and static turn penalties."""
+        from engine.assignment import assign_project
+
+        # Diamond 1 -> 2 -> (short 3 via L_LEFT vs detour 4->3 via L_RIGHT+L_DET)
+        net = {
+            "nodes": {
+                "1": [114.00, 22.50],
+                "2": [114.01, 22.50],
+                "3": [114.01, 22.51],
+                "4": [114.02, 22.50],
+            },
+            "links": [
+                {"id": "L_IN", "from": "1", "to": "2", "klass": "Arterial", "capacity": 3000.0, "speed": 60.0},
+                {"id": "L_LEFT", "from": "2", "to": "3", "klass": "Arterial", "capacity": 3000.0, "speed": 60.0},
+                {"id": "L_RIGHT", "from": "2", "to": "4", "klass": "Arterial", "capacity": 3000.0, "speed": 60.0},
+                {"id": "L_DET", "from": "4", "to": "3", "klass": "Arterial", "capacity": 3000.0, "speed": 60.0},
+            ],
+        }
+        omx = OMXFile(shape=(2, 2))
+        omx.add_matrix("trips", np.array([[0.0, 500.0], [0.0, 0.0]]))
+        omx.add_lookup("zone_id", [1, 3])
+        with TrafficProject(":memory:") as proj:
+            proj.import_bundle(load_network(net, one_way=True))
+            # 1. Baseline without turn restriction: 100% takes shorter L_LEFT
+            r_base = assign_project(proj, omx, method="aon")
+            b_map = {r["link_id"]: r["flow_tot"] for r in r_base["link_records"]}
+            self.assertAlmostEqual(b_map["L_LEFT"], 500.0, places=1)
+
+            # 2. Prohibited left turn L_IN -> L_LEFT: strictly 0.0 on L_LEFT, 500 on L_RIGHT+L_DET
+            r_proh = assign_project(
+                proj, omx, method="bfw",
+                turns=[{"from_link": "L_IN", "to_link": "L_LEFT", "prohibited": True}],
+                save_run_name="proh_turn",
+            )
+            p_map = {r["link_id"]: r["flow_tot"] for r in r_proh["link_records"]}
+            self.assertAlmostEqual(p_map["L_LEFT"], 0.0, places=3)
+            self.assertAlmostEqual(p_map["L_RIGHT"], 500.0, places=1)
+            self.assertAlmostEqual(p_map["L_DET"], 500.0, places=1)
+
+            # 3. Heavy +300s left-turn penalty (not prohibited): diverts AON traffic onto detour
+            r_pen = assign_project(
+                proj, omx, method="aon",
+                turns=[{"from_link": "L_IN", "to_link": "L_LEFT", "penalty_sec": 300.0}],
+            )
+            pen_map = {r["link_id"]: r["flow_tot"] for r in r_pen["link_records"]}
+            self.assertAlmostEqual(pen_map["L_LEFT"], 0.0, places=3)
+            self.assertAlmostEqual(pen_map["L_DET"], 500.0, places=1)
+
+    def test_p2_warm_start_reduces_iterations_on_perturbed_scenario(self):
+        """P2: warm_start_run_id initializes BFW from persisted link_flows and cuts iterations on perturbed demand."""
+        from engine.assignment import assign_project
+        from engine.schema import load_od
+
+        sf_dir = os.path.join(REPO_ROOT, "datasets", "taz-od-v1", "cases", "01_sioux_falls")
+        omx = load_od(os.path.join(sf_dir, "od_pairs.json"))
+        T_base = omx.get_matrix("trips")
+        omx_pert = OMXFile(shape=T_base.shape)
+        omx_pert.add_matrix("trips", T_base * 1.03)
+        omx_pert.add_lookup("zone_id", omx.get_lookup())
+        with TrafficProject(":memory:") as proj:
+            proj.import_from_network_and_taz(network_path=os.path.join(sf_dir, "roads.geojson"), one_way=True)
+            r0 = assign_project(proj, omx, method="bfw", rel_gap_tol=1e-4, save_run_name="base_sf")
+            r_cold = assign_project(proj, omx_pert, method="bfw", rel_gap_tol=1e-4)
+            r_warm = assign_project(proj, omx_pert, method="bfw", rel_gap_tol=1e-4, warm_start_run_id=r0["run_id"])
+        self.assertTrue(r_warm["converged"])
+        self.assertTrue(r_warm["warm_start_used"])
+        self.assertLess(r_warm["iterations"], r_cold["iterations"])
+
 
 if __name__ == "__main__":
     unittest.main()

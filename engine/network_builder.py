@@ -536,6 +536,134 @@ def consolidate_complex_intersections(
     }
 
 
+def audit_topology_connectivity(bundle: NetworkBundle) -> dict[str, Any]:
+    """Audit undirected graph connectivity, dangling nodes, and severe fragmentation (AR-17)."""
+    n_nodes = len(bundle.nodes)
+    n_links = len(bundle.links)
+    if n_nodes == 0 or n_links == 0:
+        return {
+            "nodes": n_nodes,
+            "links": n_links,
+            "components": 0,
+            "largest_comp_nodes": 0,
+            "largest_comp_ratio": 0.0,
+            "dangling_nodes": 0,
+            "isolated_links": 0,
+            "needs_snapping": False,
+        }
+    adj: dict[int, set[int]] = {nid: set() for nid in bundle.nodes}
+    deg: dict[int, int] = {nid: 0 for nid in bundle.nodes}
+    for lk in bundle.links:
+        adj.setdefault(lk.a_node, set()).add(lk.b_node)
+        adj.setdefault(lk.b_node, set()).add(lk.a_node)
+        deg[lk.a_node] = deg.get(lk.a_node, 0) + 1
+        deg[lk.b_node] = deg.get(lk.b_node, 0) + 1
+    seen: set[int] = set()
+    comp_sizes: list[int] = []
+    for nid in adj:
+        if nid in seen or deg.get(nid, 0) == 0:
+            continue
+        q = [nid]
+        seen.add(nid)
+        sz = 0
+        while q:
+            u = q.pop()
+            sz += 1
+            for v in adj[u]:
+                if v not in seen:
+                    seen.add(v)
+                    q.append(v)
+        comp_sizes.append(sz)
+    active_nodes = sum(comp_sizes)
+    largest = max(comp_sizes) if comp_sizes else 0
+    ratio = (largest / active_nodes) if active_nodes > 0 else 0.0
+    dangling = sum(1 for d in deg.values() if d == 1)
+    isolated_links = sum(1 for sz in comp_sizes if sz == 2)
+    needs_snap = len(comp_sizes) > 1 and ratio < 0.5 and n_links >= 4
+    return {
+        "nodes": n_nodes,
+        "active_nodes": active_nodes,
+        "links": n_links,
+        "components": len(comp_sizes),
+        "largest_comp_nodes": largest,
+        "largest_comp_ratio": round(ratio, 4),
+        "dangling_nodes": dangling,
+        "isolated_links": isolated_links,
+        "needs_snapping": needs_snap,
+    }
+
+
+def snap_bundle_endpoints(
+    bundle: NetworkBundle,
+    *,
+    snap_m: float = 15.0,
+    split_t_junctions: bool = True,
+    protect_grade_separated: bool = True,
+) -> tuple[NetworkBundle, dict[str, Any]]:
+    """Snap gapped link endpoints within `snap_m` and optionally split T-junctions (AR-17).
+
+    Fixes raster-digitized `.dbd`/`.shp` networks (such as `civic_roads.dbd`, 1-15m endpoint gaps)
+    so `import_dbd` and `build` yield a routable connected graph rather than isolated 2-node segments.
+    """
+    before = audit_topology_connectivity(bundle)
+    if snap_m <= 0.0 or not bundle.links:
+        return copy.deepcopy(bundle), {
+            "snap_m": float(snap_m),
+            "nodes_merged": 0,
+            "t_junctions_created": 0,
+            "before": before,
+            "after": before,
+        }
+
+    # Step 1: spatial complete-linkage endpoint clustering via consolidate_complex_intersections
+    cur, cons = consolidate_complex_intersections(bundle, radius_m=float(snap_m), max_diameter_factor=1.6)
+
+    # Step 2: snap dangling endpoints onto nearby link interiors (T-junction splits)
+    t_created = 0
+    if split_t_junctions and len(cur.links) >= 2:
+        cur, sp_stats = split_planar_intersections(
+            cur,
+            protect_grade_separated=protect_grade_separated,
+            t_junction_tol_m=float(snap_m),
+        )
+        t_created = int(sp_stats.get("t_junctions_created", 0))
+
+    after = audit_topology_connectivity(cur)
+    return cur, {
+        "snap_m": float(snap_m),
+        "clusters_merged": cons["clusters_merged"],
+        "nodes_merged": cons["nodes_removed"],
+        "micro_links_dropped": cons["micro_links_dropped"],
+        "t_junctions_created": t_created,
+        "before": before,
+        "after": after,
+    }
+
+
+def auto_snap_bundle_if_fragmented(
+    bundle: NetworkBundle,
+    *,
+    snap_m: float = 0.0,
+    auto_snap: bool = False,
+    target_ratio: float = 0.75,
+) -> tuple[NetworkBundle, dict[str, Any] | None]:
+    """Apply explicit `snap_m` or progressive `15m -> 25m` auto-snapping when a bundle is severely fragmented."""
+    eff_snap = float(snap_m or 0.0)
+    if eff_snap > 0.0:
+        return snap_bundle_endpoints(bundle, snap_m=eff_snap, split_t_junctions=True)
+    if not auto_snap:
+        return bundle, None
+    pre = audit_topology_connectivity(bundle)
+    if not pre.get("needs_snapping"):
+        return bundle, None
+    snapped, rep = snap_bundle_endpoints(bundle, snap_m=15.0, split_t_junctions=True)
+    if rep["after"]["largest_comp_ratio"] < target_ratio:
+        snapped2, rep2 = snap_bundle_endpoints(bundle, snap_m=25.0, split_t_junctions=True)
+        if rep2["after"]["largest_comp_ratio"] > rep["after"]["largest_comp_ratio"]:
+            return snapped2, rep2
+    return snapped, rep
+
+
 def build_clean_network(
     bundle: NetworkBundle,
     *,
@@ -544,13 +672,26 @@ def build_clean_network(
     protect_grade_separated: bool = True,
     min_stub_m: float = 15.0,
     consolidate_radius_m: float = 0.0,
+    snap_m: float = 0.0,
 ) -> tuple[NetworkBundle, dict[str, Any]]:
     """Run the full deterministic network hygiene pipeline over a canonical NetworkBundle."""
     in_counts = {"nodes": len(bundle.nodes), "links": len(bundle.links)}
     cur, attr_stats = infer_missing_attributes(bundle, profile=profile)
+    snap_stats = None
+    if snap_m > 0.0:
+        cur, snap_stats = snap_bundle_endpoints(
+            cur,
+            snap_m=float(snap_m),
+            split_t_junctions=False,
+            protect_grade_separated=protect_grade_separated,
+        )
     split_stats = {"intersections_created": 0, "protected_crossings": 0}
     if split_intersections:
-        cur, split_stats = split_planar_intersections(cur, protect_grade_separated=protect_grade_separated)
+        cur, split_stats = split_planar_intersections(
+            cur,
+            protect_grade_separated=protect_grade_separated,
+            t_junction_tol_m=max(1.0, float(snap_m)),
+        )
     stubs_pruned = 0
     if min_stub_m > 0.0:
         cur, stubs_pruned = prune_dangling_stubs(cur, min_stub_m=min_stub_m)
@@ -562,9 +703,12 @@ def build_clean_network(
         "ok": True,
         "before": in_counts,
         "after": {"nodes": len(cur.nodes), "links": len(cur.links)},
+        "connectivity": audit_topology_connectivity(cur),
         "attributes_inferred": attr_stats,
         "intersections": split_stats,
         "stubs_pruned": stubs_pruned,
         "consolidation": cons_stats,
     }
+    if snap_stats is not None:
+        report["snapping"] = snap_stats
     return cur, report

@@ -12,12 +12,9 @@ import time
 from typing import Any
 
 from server.context import (
-    ANALYSIS,
     GENERATOR,
     GEOJSON_TO_SHP,
-    MAKE_TAZ,
     REPO_ROOT,
-    WORKDIR,
     _is_within,
     resolve_path,
 )
@@ -691,7 +688,7 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
                     "enum": [
                         "info", "build", "validate", "export_omx", "export_gmns",
                         "export_flows", "import_dbd", "import_mtx", "export_mtx",
-                        "clean_network", "four_step", "assign", "dta", "select_link", "job_status",
+                        "clean_network", "remap_od", "odme", "four_step", "assign", "dta", "select_link", "job_status",
                     ],
                     "description": "backend operation (all in-process); assign/four_step/dta support async_mode=true returning a job_id polled via job_status",
                 },
@@ -723,9 +720,24 @@ def tool_analysis(args: dict[str, Any]) -> dict[str, Any]:
                             "description": "shortest-path kernel backend (default auto)"},
                 "directional_bpr": {"type": "boolean", "description": "evaluate BPR independently per travel direction (AB/BA) on two-way links; default false"},
                 "run_name": S("label stored in assignment_runs table"),
-                "max_iter": N("max equilibrium iterations; default 100"),
-                "rel_gap": N("relative gap tolerance; default 0.001"),
-                "first_thru_node": N("TNTP first through-node ID; default 1"),
+                "max_iter": N("max equilibrium iterations; adaptive default (200 for >=2000 links, 120 otherwise)"),
+                "rel_gap": N("relative gap tolerance; default 0.0001 (FHWA 1e-4)"),
+                "warm_start_run_id": N("assign: optional prior run_id from assignment_runs to warm-start BFW flows"),
+                "classes": A("assign: multi-class vehicle specs [{name, core, pce, vot, toll_per_km, excluded_classes}] for simultaneous Multi-Class UE"),
+                "turns": A("assign: static turn penalties / prohibited turns [{from_link, to_link, penalty_sec, prohibited}]"),
+                "first_thru_node": N("TNTP first through-node ID (auto-detected from Connector-only nodes / meta.json when omitted)"),
+                "snap_m": N("import_dbd/build/clean_network: endpoint topology snap tolerance in meters (e.g. 15); default 0"),
+                "auto_snap": {"type": "boolean", "description": "import_dbd/build: auto-snap gapped endpoints at 15m when network connectivity is fragmented"},
+                "src_zones": S("remap_od: source zone polygons GeoJSON or TAZ JSON matching the input OD"),
+                "dst_zones": S("remap_od: target zone polygons GeoJSON or TAZ JSON to spatially crosswalk OD onto"),
+                "zero_diagonal": {"type": "boolean", "description": "remap_od: zero out absorbed intrazonal diagonal trips (default false)"},
+                "counts": S("validate/odme: observed link counts CSV/JSON path (columns: link_id, count/observed/ref_flow, optional screenline)"),
+                "screenlines": O("validate/odme: optional {screenline_name: [link_id, ...]} mapping for FHWA screenline checks"),
+                "prior_weight": N("odme: prior OD regularization weight (default 0.02)"),
+                "max_outer_iter": N("odme: max bi-level outer iterations (default 12)"),
+                "damping": N("odme: outer OD update damping factor in (0, 1]; default 0.65"),
+                "min_scale": N("odme: minimum cell scale relative to prior OD; default 0.15"),
+                "max_scale": N("odme: maximum cell scale relative to prior OD; default 4.0"),
                 "one_way": {"type": "boolean", "description": "treat links as directional during build/four_step"},
                 "speed": N("default link speed km/h; default 40"),
                 "capacity": N("default link capacity pcu/h; default 1000"),
@@ -757,17 +769,23 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         OMXFile,
         TrafficProject,
         assign_project,
+        assign_project_multiclass,
+        audit_topology_connectivity,
         backend_info,
         build_clean_network,
+        calibrate_od_matrix,
         export_gmns,
         has_path4gmns,
         load_network,
         load_od,
         open_omx,
+        remap_od_by_overlap,
         run_four_step,
         run_quasi_dta,
         select_link_analysis,
+        snap_bundle_endpoints,
         validate_bundle,
+        validate_project_run,
     )
     from server.registry import DEFAULT_JOBS
 
@@ -1009,15 +1027,22 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
                 coord_mode=str(args.get("coord_mode") or "auto"),
                 length_unit=str(args.get("length_unit") or "auto"),
             )
+            from engine.network_builder import auto_snap_bundle_if_fragmented
+            bundle, snap_report = auto_snap_bundle_if_fragmented(
+                bundle,
+                snap_m=float(args.get("snap_m") or 0.0),
+                auto_snap=bool(args.get("auto_snap", False)),
+            )
+            ftn_arg = int(args["first_thru_node"]) if args.get("first_thru_node") is not None else None
             with TrafficProject(proj_p) as proj:
                 imp = proj.import_bundle(
                     bundle,
                     default_alpha=float(args.get("bpr_alpha", 0.15)),
                     default_beta=float(args.get("bpr_beta", 4.0)),
-                    first_thru_node=int(args.get("first_thru_node", 1)),
+                    first_thru_node=ftn_arg,
                 )
                 topo = proj.validate_topology()
-            return {
+            res_dbd = {
                 "ok": True,
                 "source_dbd": os.path.abspath(str(src_dbd)) if src_dbd else None,
                 "source_shp": os.path.abspath(shp_p),
@@ -1028,6 +1053,9 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
                 "topology": topo,
                 "path_info": proj_info,
             }
+            if snap_report is not None:
+                res_dbd["snapping"] = snap_report
+            return res_dbd
         finally:
             if opened_temp_map:
                 try:
@@ -1235,6 +1263,7 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
             protect_grade_separated=bool(args.get("protect_grade_separated", True)),
             min_stub_m=float(args.get("min_stub_m", 15.0)),
             consolidate_radius_m=float(args.get("consolidate_radius_m", 0.0)),
+            snap_m=float(args.get("snap_m") or 0.0),
         )
         rep["validation"] = validate_bundle(cleaned)
         if args.get("out"):
@@ -1245,6 +1274,48 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
             with TrafficProject(proj_p) as proj:
                 rep["project_saved"] = proj.import_bundle(cleaned)
         return rep
+
+    if action == "remap_od":
+        if not args.get("src_zones") or not args.get("dst_zones"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "src_zones and dst_zones are required for action='remap_od'"}
+        od_raw = args.get("omx") or args.get("od")
+        if not od_raw:
+            return {"ok": False, "kind": "missing_required_argument", "message": "od or omx is required for action='remap_od'"}
+        src_z, _ = resolve_path(str(args["src_zones"]), kind="in")
+        dst_z, _ = resolve_path(str(args["dst_zones"]), kind="in")
+        od_p, _ = resolve_path(str(od_raw), kind="in")
+        for label, fp in (("src_zones", src_z), ("dst_zones", dst_z), ("od", od_p)):
+            if not os.path.exists(fp):
+                return {"ok": False, "kind": "missing_file", "message": f"{label} not found: {fp}"}
+        out_raw = str(args.get("out") or args.get("omx") or "analysis/remapped_od.json")
+        out_p, out_info = resolve_path(out_raw, kind="out")
+        try:
+            rem = remap_od_by_overlap(
+                src_z,
+                dst_z,
+                od_p,
+                matrix_name=args.get("matrix_name"),
+                zero_diagonal=bool(args.get("zero_diagonal", False)),
+            )
+        except ValueError as exc:
+            return {"ok": False, "kind": "invalid_od", "message": str(exc)}
+        out_omx = rem.pop("omx")
+        os.makedirs(os.path.dirname(os.path.abspath(out_p)) or ".", exist_ok=True)
+        ext = os.path.splitext(out_p)[1].lower()
+        if ext in (".omx", ".omxz"):
+            saved = out_omx.save(out_p, format=str(args.get("omx_format") or "auto"))
+            rem["out"] = saved["path"]
+            rem["omx_saved"] = saved
+        elif ext == ".csv":
+            rem["out"] = out_omx.to_csv(out_p, matrix_name=rem["matrix_name"])
+        else:
+            pairs, zids = out_omx.to_od_pairs(rem["matrix_name"])
+            with open(out_p, "w", encoding="utf-8") as fh:
+                json.dump({"zones": zids, "pairs": pairs}, fh, ensure_ascii=False, indent=2)
+            rem["out"] = os.path.abspath(out_p)
+            rem["pairs"] = len(pairs)
+        rem["path_info"] = out_info
+        return rem
 
     if action == "four_step":
         if not args.get("network"):
@@ -1314,7 +1385,9 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
                     connector_speed=float(args.get("connector_speed", 20.0)),
                     connector_capacity=float(args.get("connector_capacity", 1500.0)),
                     connector_penalty_min=float(args.get("connector_penalty_min", 0.0)),
-                    first_thru_node=int(args.get("first_thru_node", 1)),
+                    first_thru_node=int(args["first_thru_node"]) if args.get("first_thru_node") is not None else None,
+                    snap_m=float(args.get("snap_m") or 0.0),
+                    auto_snap=bool(args.get("auto_snap", False)),
                 )
                 topo = proj.validate_topology()
             return {"ok": True, **imp, "topology": topo, "path_info": proj_info}
@@ -1327,7 +1400,86 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
             return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
         with TrafficProject(proj_p) as proj:
             val = proj.validate_topology()
+            if args.get("counts"):
+                cnt_p, _ = resolve_path(str(args["counts"]), kind="in")
+                if not os.path.exists(cnt_p):
+                    return {"ok": False, "kind": "missing_file", "message": f"observed counts file not found: {cnt_p}"}
+                fhwa_val = validate_project_run(
+                    proj,
+                    cnt_p,
+                    run_id=int(args["run_id"]) if args.get("run_id") is not None else None,
+                    screenline_map=args.get("screenlines"),
+                )
+                val["fhwa_validation"] = fhwa_val
+                if not fhwa_val.get("ok"):
+                    val["ok"] = False
         return {**val, "db_path": proj_p, "path_info": proj_info}
+
+    if action == "odme":
+        proj_p, proj_info = resolve_path(str(args["project"]), kind="rw")
+        if not os.path.exists(proj_p):
+            return {"ok": False, "kind": "missing_file", "message": f"project not found: {proj_p}", "path_info": proj_info}
+        od_src = args.get("omx") or args.get("od")
+        if not od_src:
+            return {"ok": False, "kind": "missing_required_argument", "message": "omx or od path is required for action='odme'"}
+        if not args.get("counts"):
+            return {"ok": False, "kind": "missing_required_argument", "message": "counts (observed CSV/JSON path) is required for action='odme'"}
+        od_p, _ = resolve_path(str(od_src), kind="in")
+        cnt_p, _ = resolve_path(str(args["counts"]), kind="in")
+        for lbl, fp in (("od", od_p), ("counts", cnt_p)):
+            if not os.path.exists(fp):
+                return {"ok": False, "kind": "missing_file", "message": f"{lbl} not found: {fp}"}
+        mname = args.get("matrix_name")
+        try:
+            omx = load_od(od_p, matrix_name=mname)
+        except ValueError as exc:
+            return {"ok": False, "kind": "invalid_od", "message": str(exc)}
+        dir_bpr = bool(args.get("directional_bpr", False))
+        run_name = str(args.get("run_name") or f"odme_{int(time.time())}")
+        with TrafficProject(proj_p) as proj:
+            g = proj.to_csr_graph(directional_bpr=dir_bpr)
+            cal = calibrate_od_matrix(
+                g,
+                omx,
+                cnt_p,
+                matrix_name=mname,
+                max_outer_iter=int(args.get("max_outer_iter", 12)),
+                inner_max_iter=int(args.get("max_iter", 60)),
+                inner_rel_gap=float(args.get("rel_gap", 1e-3)),
+                prior_weight=float(args.get("prior_weight", 0.02)),
+                damping=float(args.get("damping", 0.65)),
+                min_scale=float(args.get("min_scale", 0.15)),
+                max_scale=float(args.get("max_scale", 4.0)),
+                backend=str(args.get("backend") or "auto"),
+                screenline_map=args.get("screenlines"),
+            )
+            if not cal.get("ok"):
+                return {**cal, "db_path": proj_p, "path_info": proj_info}
+            cal_omx = cal.pop("calibrated_omx")
+            assign_res = cal.pop("assignment_result")
+            cal["run_id"] = proj.save_assignment_result(run_name, assign_res)
+            cal["run_name"] = run_name
+            cal["assignment_relative_gap"] = assign_res.get("relative_gap")
+            cal["assignment_total_flow"] = assign_res.get("total_flow")
+        if args.get("out"):
+            out_p, out_info = resolve_path(str(args["out"]), kind="out")
+            os.makedirs(os.path.dirname(os.path.abspath(out_p)) or ".", exist_ok=True)
+            ext = os.path.splitext(out_p)[1].lower()
+            if ext in (".omx", ".omxz"):
+                saved = cal_omx.save(out_p, format=str(args.get("omx_format") or "auto"))
+                cal["out"] = saved["path"]
+                cal["omx_saved"] = saved
+            elif ext == ".csv":
+                cal["out"] = cal_omx.to_csv(out_p, matrix_name=cal["matrix_name"])
+            else:
+                pairs, zids = cal_omx.to_od_pairs(cal["matrix_name"])
+                with open(out_p, "w", encoding="utf-8") as fh:
+                    json.dump({"zones": zids, "pairs": pairs}, fh, ensure_ascii=False, indent=2)
+                cal["out"] = os.path.abspath(out_p)
+            cal["out_path_info"] = out_info
+        cal["db_path"] = proj_p
+        cal["path_info"] = proj_info
+        return cal
 
     if action in ("assign", "dta", "select_link"):
         proj_kind = "rw" if action == "assign" else "in"
@@ -1341,7 +1493,16 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         if not os.path.exists(od_p):
             return {"ok": False, "kind": "missing_file", "message": f"OD/OMX file not found: {od_p}", "path_info": od_info}
         mname = args.get("matrix_name")
-        omx = load_od(od_p, matrix_name=mname)
+        try:
+            omx = load_od(od_p, matrix_name=mname)
+        except ValueError as exc:
+            msg = str(exc)
+            return {
+                "ok": False,
+                "kind": "od_zero_matched_demand" if "od_zero_matched_demand" in msg else "invalid_od",
+                "message": msg,
+                "path_info": od_info,
+            }
 
         dir_bpr = bool(args.get("directional_bpr", False))
 
@@ -1396,21 +1557,57 @@ def tool_project(args: dict[str, Any]) -> dict[str, Any]:
         # action == "assign"
         method = str(args.get("method") or "bfw")
         run_name = str(args.get("run_name") or f"{method}_{int(time.time())}")
+        req_max_iter = int(args["max_iter"]) if args.get("max_iter") is not None else None
+        req_rel_gap = float(args.get("rel_gap", 1e-4))
+        req_warm = int(args["warm_start_run_id"]) if args.get("warm_start_run_id") is not None else None
+        req_turns = args.get("turns")
+        req_classes = args.get("classes")
 
         def _exec_assign() -> dict[str, Any]:
-            with TrafficProject(proj_p) as proj:
-                res = assign_project(
-                    proj,
-                    omx,
-                    matrix_name=mname,
-                    method=method,
-                    max_iter=int(args.get("max_iter", 100)),
-                    rel_gap_tol=float(args.get("rel_gap", 1e-3)),
-                    backend=str(args.get("backend") or "auto"),
-                    directional_bpr=dir_bpr,
-                    save_run_name=run_name,
-                )
+            try:
+                with TrafficProject(proj_p) as proj:
+                    if req_classes:
+                        res = assign_project_multiclass(
+                            proj,
+                            omx,
+                            req_classes,
+                            method=method,
+                            max_iter=req_max_iter,
+                            rel_gap_tol=req_rel_gap,
+                            backend=str(args.get("backend") or "auto"),
+                            directional_bpr=dir_bpr,
+                            save_run_name=run_name,
+                            turns=req_turns,
+                        )
+                    else:
+                        res = assign_project(
+                            proj,
+                            omx,
+                            matrix_name=mname,
+                            method=method,
+                            max_iter=req_max_iter,
+                            rel_gap_tol=req_rel_gap,
+                            backend=str(args.get("backend") or "auto"),
+                            directional_bpr=dir_bpr,
+                            save_run_name=run_name,
+                            warm_start_run_id=req_warm,
+                            turns=req_turns,
+                        )
+            except ValueError as exc:
+                msg = str(exc)
+                return {
+                    "ok": False,
+                    "kind": "od_zero_matched_demand" if "od_zero_matched_demand" in msg else "invalid_od",
+                    "message": msg,
+                    "db_path": proj_p,
+                    "path_info": proj_info,
+                }
             compact = {k: v for k, v in res.items() if k not in ("arc_flows", "edge_flows", "arc_costs", "link_records")}
+            if isinstance(compact.get("classes"), dict):
+                compact["classes"] = {
+                    cname: {ck: cv for ck, cv in cmeta.items() if ck != "per_link_veh"}
+                    for cname, cmeta in compact["classes"].items()
+                }
             compact["links_persisted"] = len(res.get("link_records") or [])
             compact["top_links"] = sorted(
                 res.get("link_records") or [],

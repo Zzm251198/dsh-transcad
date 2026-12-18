@@ -325,8 +325,8 @@ class OMXFile:
         if not rows:
             raise ValueError(f"Empty OD CSV: {csv_path}")
         hdr = [c.strip().lower() for c in rows[0]]
-        o_keys = ("from_zone", "origin", "from", "o", "from_taz", "o_zone")
-        d_keys = ("to_zone", "destination", "dest", "to", "d", "to_taz", "d_zone")
+        o_keys = ("from_zone", "from_node", "origin", "from", "o", "from_taz", "o_zone", "a_node", "init_node", "origin_zone_id")
+        d_keys = ("to_zone", "to_node", "destination", "dest", "to", "d", "to_taz", "d_zone", "b_node", "term_node", "dest_zone_id")
         t_keys = ("trips", "demand", "flow", "volume", "value", "od", "count")
         oi = next((i for i, h in enumerate(hdr) if h in o_keys), None)
         di = next((i for i, h in enumerate(hdr) if h in d_keys), None)
@@ -342,6 +342,8 @@ class OMXFile:
                     "to_zone": _parse_zone_label(row[di]),
                     "trips": trips,
                 })
+            if rows[1:] and not pairs:
+                raise ValueError(f"od_zero_matched_demand: OD CSV {csv_path} had {len(rows) - 1} rows but 0 valid OD pairs parsed")
             return cls.from_od_pairs(pairs, matrix_name=matrix_name, lookup_name=lookup_name)
 
         # Square matrix CSV
@@ -382,18 +384,28 @@ class OMXFile:
             return omx
         raw_pairs = data.get("pairs", []) if isinstance(data, dict) else (data if isinstance(data, list) else [])
         pairs = []
+        o_fields = ("from_zone", "from_node", "origin", "from", "o", "from_taz", "o_zone", "a_node", "init_node", "origin_zone_id")
+        d_fields = ("to_zone", "to_node", "destination", "dest", "to", "d", "to_taz", "d_zone", "b_node", "term_node", "dest_zone_id")
+        t_fields = ("trips", "demand", "flow", "volume", "value", "od", "count")
         for item in raw_pairs:
             if not isinstance(item, dict):
                 continue
-            oz = item.get("from_zone", item.get("origin", item.get("o")))
-            dz = item.get("to_zone", item.get("destination", item.get("dest", item.get("d"))))
+            oz = next((item[k] for k in o_fields if k in item and item[k] is not None), None)
+            dz = next((item[k] for k in d_fields if k in item and item[k] is not None), None)
             if oz is None or dz is None:
                 continue
+            tr_val = next((item[k] for k in t_fields if k in item and item[k] is not None), 1.0)
             pairs.append({
                 "from_zone": _parse_zone_label(oz),
                 "to_zone": _parse_zone_label(dz),
-                "trips": float(item.get("trips", item.get("demand", item.get("flow", 1.0))) or 0.0),
+                "trips": float(tr_val or 0.0),
             })
+        if raw_pairs and not pairs:
+            sample_keys = sorted(raw_pairs[0].keys()) if isinstance(raw_pairs[0], dict) else [type(raw_pairs[0]).__name__]
+            raise ValueError(
+                f"od_zero_matched_demand: OD JSON {json_path} contains {len(raw_pairs)} entries but 0 valid OD pairs "
+                f"could be parsed (sample keys={sample_keys}); expected from_zone/to_zone or from_node/to_node"
+            )
         return cls.from_od_pairs(pairs, matrix_name=matrix_name, lookup_name=lookup_name)
 
     def to_od_pairs(
