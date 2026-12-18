@@ -35,7 +35,6 @@ def _discover_sample_map() -> tuple[str, str]:
         os.path.join(home, "TransCAD", "wtest", "NESOUTH.MAP"),
         os.path.join(home, "Documents", "Caliper", "TransCAD Demo 6.0", "Tutorial", "BESTROUT.MAP"),
         os.path.join(home, "Documents", "Caliper", "TransCAD Demo 6.0", "Tutorial", "AshLanduse.map"),
-        os.path.normpath(os.path.join(_HERE, "..", "..", "_sandbox", "transcad-data", "DISPLAY.MAP")),
     ])
     docs_cal = os.path.join(home, "Documents", "Caliper")
     if os.path.isdir(docs_cal):
@@ -102,8 +101,8 @@ def main() -> int:
         tools = recv(proc)
         names = [t["name"] for t in tools["result"]["tools"]]
         print("tools (%d):" % len(names), ", ".join(names))
-        if len(names) != 54:
-            print(f"FAIL: expected 54 tools, got {len(names)}", file=sys.stderr)
+        if len(names) != 53:
+            print(f"FAIL: expected 53 tools, got {len(names)}", file=sys.stderr)
             ok_all = False
 
         send(proc, {"jsonrpc": "2.0", "id": 3, "method": "tools/call",

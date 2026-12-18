@@ -24,10 +24,8 @@ RASTER_TO_LINES = os.path.join(SCRIPTS, "raster_to_lines.py")
 PLACE_RESOLVE = os.path.join(SCRIPTS, "place_resolve.py")
 FETCH_TILES = os.path.join(SCRIPTS, "fetch_tiles.py")
 CALIBRATE_IMAGE = os.path.join(SCRIPTS, "calibrate_image.py")
-MAKE_TAZ = os.path.join(SCRIPTS, "make_taz.py")
 STYLE_OVERLAY = os.path.join(SCRIPTS, "style_overlay.py")
 GEOJSON_TO_SHP = os.path.join(SCRIPTS, "json_to_shp.py")
-ANALYSIS = os.path.join(SCRIPTS, "analysis_shortest_path.py")
 
 #: Initial default workspace; prefer `get_workdir()` so runtime `TRANSCAD_WORKDIR` overrides take effect.
 WORKDIR = os.path.abspath(os.environ.get("TRANSCAD_WORKDIR") or os.getcwd())

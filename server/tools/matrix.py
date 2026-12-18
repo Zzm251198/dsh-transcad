@@ -11,7 +11,7 @@ import struct
 import time
 from typing import Any
 
-from server.context import WORKDIR, resolve_path
+from server.context import get_workdir, resolve_path
 from server.driver.com import DRIVER, GisdkError
 from server.driver.helpers import _jsonable, _require, fail
 from server.driver.ui import DIALOG_LOCK, DIALOG_LOG, start_watchdog
@@ -21,7 +21,7 @@ from server.tools.plan import ensure_macro_db, rebuild_macro_db
 
 def _matrix_templates() -> list[str]:
     """Locate shipped ASSIGN.MTX templates dynamically without hardcoding a user profile."""
-    candidates: list[str] = [os.path.join(WORKDIR, "ASSIGN.MTX")]
+    candidates: list[str] = [os.path.join(get_workdir(), "ASSIGN.MTX")]
     home = os.path.expanduser("~")
     docs_caliper = os.path.join(home, "Documents", "Caliper")
     if os.path.isdir(docs_caliper):

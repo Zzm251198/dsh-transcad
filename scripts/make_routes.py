@@ -32,6 +32,11 @@ import json
 import math
 import os
 import struct
+import sys
+
+_REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
 
 SHAPE_POLYLINE = 3
 
@@ -240,7 +245,7 @@ def dbf_bytes(records):
 
 def write_set(path, records):
     """Write name.shp/.shx/.dbf/.cpg atomically via staging + check_set()."""
-    from _staging import atomic_write_files
+    from engine.staging import atomic_write_files
 
     stem, ext = os.path.splitext(path)
     if ext.lower() != ".shp":
@@ -258,24 +263,18 @@ def write_set(path, records):
     return [stem + e for e in (".shp", ".shx", ".dbf", ".cpg")]
 
 
-def _coord_factor(nodes, links, choice):
-    """Decide the scale factor that turns the JSON coordinates into shapefile coordinates.
+def _coord_factor(choice):
+    """Return coordinate scale factor (default 1.0: write whole degrees unchanged).
 
-    ``auto`` means **write them unchanged**. Measured on TransCAD 6.0 build 6030
-    (2026-12-08): a shapefile holding whole degrees imports and renders
-    (tc_draw_features -> 17 records, rendering ok), while the same geometry
-    multiplied by 1e7 arrives as 1e9-unit coordinates and ImportShapefile keeps
-    **0 records** - the layer is registered, reads empty, and paints nothing. The
-    1e-7 grid only matters for a window made by CreateMap, and that window carries
-    no coordinate system, so it cannot render an imported .dbd either way.
-
-    Pass an explicit factor (for example ``1e7``) when a caller really wants
-    TransCAD's 1e-7 lat/long grid; ``plot`` reports whichever factor was used.
+    Measured on TransCAD 6.0 build 6030: whole-degree shapefiles import and render
+    cleanly, whereas scaling by 1e7 yields 0 records and crashes SaveMapToImage.
+    An explicit numeric factor is still accepted only when a caller intentionally
+    targets a non-degree grid.
     """
-    choice = str(choice or "auto").strip().lower()
-    if choice not in ("auto", ""):
-        return float(choice)
-    return 1.0
+    choice = str(choice or "1").strip().lower()
+    if choice in ("", "auto", "1", "1.0"):
+        return 1.0
+    return float(choice)
 
 
 def main():
@@ -295,7 +294,7 @@ def main():
     with open(args.spec, "r", encoding="utf-8-sig") as fh:
         spec = json.load(fh)
     nodes = spec.get("nodes") or {}
-    factor = _coord_factor(nodes, spec.get("links") or [], args.coord_scale)
+    factor = _coord_factor(args.coord_scale)
     if factor != 1:
         nodes = {k: [v[0] * factor, v[1] * factor] for k, v in nodes.items() if v and len(v) >= 2}
         for link in spec.get("links") or []:

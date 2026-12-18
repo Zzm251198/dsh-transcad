@@ -14,7 +14,6 @@ from server.context import (
     PLACE_RESOLVE,
     RASTER_TO_LINES,
     STYLE_OVERLAY,
-    WORKDIR,
     resolve_path,
 )
 from server.driver.com import DRIVER, GisdkError
@@ -275,15 +274,19 @@ def tool_place_resolve(args: dict[str, Any]) -> dict[str, Any]:
                 "base": S("optional background image (tile mosaic or an exported map)"),
                 "geo": S("mosaic/calibration JSON giving the base image's bounds and pixel size"),
                 "bbox": S("west,south,east,north when there is no base image"),
-                "style": {"type": "string", "enum": ["class", "volume", "vc", "free"],
+                "style": {"type": "string", "enum": ["class", "volume", "vc", "bandwidth", "free"],
                           "description": "class = one colour per klass (default); volume = blue->red "
                                          "by volume with width by volume; vc = capacity figure by "
-                                         "volume/capacity; free = single colour"},
+                                         "volume/capacity; bandwidth = dual-direction right-side offset "
+                                         "bandwidths with 4-tier HCM V/C ramp, scale bar & north arrow; free = single colour"},
                 "line_width": N("base line width in pixels; default 3"),
                 "width": N("canvas width when no base image; default 1400"),
                 "height": N("canvas height when no base image; default 1000"),
                 "title": S("legend heading"),
                 "nodes": {"type": "boolean", "description": "mark link endpoints"},
+                "dual_offset": {"type": "boolean", "description": "draw bidirectional flow_ab/flow_ba on offset bands"},
+                "label_top": N("annotate top N highest-loaded links with volume pills (default 8 for bandwidth)"),
+                "cartographic": {"type": "boolean", "description": "include metric scale bar and north arrow"},
             },
             "required": ["network"],
             "additionalProperties": False,
@@ -319,6 +322,12 @@ def tool_style_overlay(args: dict[str, Any]) -> dict[str, Any]:
         argv += [f"--bbox={args['bbox']}"]
     if args.get("nodes"):
         argv += ["--nodes"]
+    if args.get("dual_offset"):
+        argv += ["--dual-offset"]
+    if args.get("label_top") is not None:
+        argv += ["--label-top", str(int(args["label_top"]))]
+    if args.get("cartographic"):
+        argv += ["--cartographic"]
     report, error = _run_py_script(STYLE_OVERLAY, argv)
     if error:
         return {"ok": False, "kind": "generator_failed", "message": error, "path_info": out_info}

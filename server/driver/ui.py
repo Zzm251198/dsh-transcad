@@ -187,6 +187,15 @@ def _no_window_payload(windows: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
+class _RECT(ctypes.Structure):
+    _fields_ = [
+        ("left", ctypes.c_long),
+        ("top", ctypes.c_long),
+        ("right", ctypes.c_long),
+        ("bottom", ctypes.c_long),
+    ]
+
+
 def _print_window_png(hwnd: int, path: str) -> dict[str, Any]:
     """PrintWindow capture: works while the window is covered or not focused."""
     user32 = ctypes.windll.user32
@@ -208,14 +217,6 @@ def _print_window_png(hwnd: int, path: str) -> dict[str, Any]:
         ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
     ]
 
-    class RECT(ctypes.Structure):
-        _fields_ = [
-            ("left", ctypes.c_long),
-            ("top", ctypes.c_long),
-            ("right", ctypes.c_long),
-            ("bottom", ctypes.c_long),
-        ]
-
     class BITMAPINFOHEADER(ctypes.Structure):
         _fields_ = [
             ("biSize", ctypes.c_ulong),
@@ -234,12 +235,12 @@ def _print_window_png(hwnd: int, path: str) -> dict[str, Any]:
     class BITMAPINFO(ctypes.Structure):
         _fields_ = [("bmiHeader", BITMAPINFOHEADER), ("bmiColors", ctypes.c_ulong * 3)]
 
-    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_RECT)]
     user32.GetWindowRect.restype = ctypes.c_int
 
     if Image is None:
         return {"ok": False, "kind": "missing_dependency", "message": "Pillow is unavailable"}
-    rect = RECT()
+    rect = _RECT()
     if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
         return {"ok": False, "kind": "window_error", "message": "GetWindowRect failed"}
     width = int(rect.right - rect.left)

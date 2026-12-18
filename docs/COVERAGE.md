@@ -1,6 +1,6 @@
 # GISDK coverage
 
-Maintained by `scripts/sync_metadata.py` from `docs/coverage.json` (live TransCAD 6.0 build 6030 COM + `rscc.exe` measurements; see `docs/MACRO-ROUTE.md` and `docs/LIVE-BRIDGE-ISSUES.md`).
+Maintained by `scripts/sync_metadata.py` from `docs/coverage.json` (live TransCAD 6.0 build 6030 COM + `rscc.exe` measurements; see `docs/archive/MACRO-ROUTE.md` and `docs/LIVE-BRIDGE-ISSUES.md`).
 The matrix itself comes from the resource compiler: every name below was
 called once with a single argument inside a probe macro, so the engine
 either warned `Unknown function` or reported the arity it wants.

@@ -1,13 +1,13 @@
 # Status — dsh-transcad
 
 <!-- SSOT:BEGIN status_header -->
-Version `0.31.1` · `54` tools (`4` in Discovery search mode: `49,202 B` → `2,587 B`, -94.7%) · `67` compiled GISDK macros · `93` GISDK functions audited
+Version `0.31.1` · `53` tools (`4` in Discovery search mode: `51,260 B` → `2,587 B`, -95.0%) · `21` compiled GISDK macros · `93` GISDK functions audited
 <!-- SSOT:END status_header -->
 Engine measured on: TransCAD 6.0 (build 6030), Windows, `C:\Program Files (x86)\TransCAD 6.0\tcw.exe`
 
 This page is the one-screen answer to "what can this plugin actually do". Every claim
 below is a measurement, not a guess; the long-form evidence lives in
-[docs/LIVE-BRIDGE-ISSUES.md](LIVE-BRIDGE-ISSUES.md), [docs/MACRO-ROUTE.md](MACRO-ROUTE.md), and [docs/coverage.json](coverage.json).
+[docs/LIVE-BRIDGE-ISSUES.md](LIVE-BRIDGE-ISSUES.md), [docs/archive/MACRO-ROUTE.md](archive/MACRO-ROUTE.md), and [docs/coverage.json](coverage.json).
 
 ## Regression check
 
@@ -59,16 +59,9 @@ minimum needed to see what the GUI shows when automation is refused), and the wh
 `tc_call` / `tc_signature` / `tc_functions` / `tc_macro*` escape hatch, because that is how
 an unmeasured function gets measured.
 
-## Helper scripts that stay off the MCP surface
+## Retired off-MCP prototype scripts
 
-Three scripts do real work but are run by hand with an explicit path, so they are not tools
-and cost nothing in the tool list:
-
-| Script | What it is for |
-| --- | --- |
-| `scripts/relocate_shp.py` | move a shapefile's geometry into a coordinate window the map can frame |
-| `scripts/render_overlay.py` | paint traced polylines back over the imagery as a visual check |
-| `scripts/merge_strokes.py` | chain traced fragments into whole roads (the tracer cuts at every junction) |
+The three early exploration scripts (`scripts/relocate_shp.py`, `scripts/render_overlay.py`, `scripts/merge_strokes.py`) and the legacy `scripts/_staging.py` shim were retired after live verification: local-grid layers frame directly via `tc_frame_layer` / `tc_project(import_dbd)` + `tc_style_overlay` without coordinate translation, `tc_style_overlay` replaced `render_overlay.py`, and `scripts/make_routes.py` now imports `engine.staging.atomic_write_files` directly.
 
 ## Latest round — real network geometry, five findings closed (0.26.0)
 
@@ -143,7 +136,7 @@ Groups are the way a task arrives in practice, not the order of implementation.
 | Turn imagery into vectors | `tc_fetch_tiles` `tc_calibrate_image` `tc_geo_pixels` `tc_raster_to_lines` | georeferenced mosaic, bore-sight calibration, centre-line tracing |
 | Finish a sheet | `tc_image_text` `tc_export_image` | title/subtitle/footer composited in pixels; BITMAP/PNG/JPEG/GIF/TIFF |
 | Watch the GUI | `tc_activate` `tc_screenshot` `tc_dialogs` | foreground bool, window capture with pixel stats, watchdog log of dismissed modals |
-| Escape hatch | `tc_call` `tc_signature` `tc_functions` `tc_macro` `tc_macro_build` `tc_run_macro` | any GISDK function by name, with arity and classified errors |
+| Escape hatch | `tc_call` `tc_signature` `tc_functions` `tc_macro` `tc_macro_build` | any GISDK function by name, with arity and classified errors |
 
 ## Blocked in this build — with the sentence that proves it
 

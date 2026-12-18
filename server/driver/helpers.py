@@ -10,7 +10,7 @@ import subprocess
 import sys
 from typing import Any
 
-from server.context import REPO_ROOT, WORKDIR, resolve_path
+from server.context import REPO_ROOT, resolve_path
 from server.driver.com import DRIVER, ERROR_HINTS, GisdkError, _arg_summary, _com_message
 
 
@@ -202,18 +202,6 @@ def _run_py_script(script: str, argv: list[str], timeout: int = 240) -> tuple[di
         return json.loads((proc.stdout or "").strip().splitlines()[-1]), None
     except (IndexError, ValueError):
         return None, f"{os.path.basename(script)} printed no JSON report: {(proc.stdout or '')[:300]}"
-
-
-QUERY_DIALECTS = (
-    "ID > 10",
-    "ID>10",
-    "ID >= 10",
-    "[ID]>10",
-    "ID = 10",
-    "select * where ID>10",
-    "State = 'RI'",
-    "[State] = 'RI'",
-)
 
 
 CAPABILITIES = {

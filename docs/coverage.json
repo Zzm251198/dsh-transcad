@@ -1,6 +1,6 @@
 {
  "generated_by": "scripts/sync_metadata.py",
- "source": "TransCAD 6.0 build 6030 live COM + rscc.exe verification (docs/MACRO-ROUTE.md & docs/LIVE-BRIDGE-ISSUES.md)",
+ "source": "TransCAD 6.0 build 6030 live COM + rscc.exe verification (docs/archive/MACRO-ROUTE.md & docs/LIVE-BRIDGE-ISSUES.md)",
  "counts": {
   "ready": 52,
   "untested": 2,

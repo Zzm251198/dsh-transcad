@@ -13,7 +13,7 @@
       "tool": "export_image",
       "args": {
         "map": "New England Counties",
-        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "path": "finished/finished_map.png",
         "width": 1400,
         "height": 900
       },
@@ -23,7 +23,7 @@
       "id": "title",
       "tool": "image_text",
       "args": {
-        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "path": "finished/finished_map.png",
         "text": "新英格兰高速网 New England Highway Network",
         "x": 24,
         "y": 18,
@@ -37,7 +37,7 @@
       "id": "subtitle",
       "tool": "image_text",
       "args": {
-        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "path": "finished/finished_map.png",
         "text": "1329 highway links - drawn, framed and exported by the dsh-transcad Gisdk route",
         "x": 26,
         "y": 58,
@@ -51,7 +51,7 @@
       "id": "footnote",
       "tool": "image_text",
       "args": {
-        "path": "C:\\Users\\ZZ\\TransCAD\\finished\\finished_map.png",
+        "path": "finished/finished_map.png",
         "text": "TransCAD 6.0 build 6030 - no layout figure used (CreateFigure is refused on purpose)",
         "x": 26,
         "y": 872,

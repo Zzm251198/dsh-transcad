@@ -11,12 +11,11 @@ import struct
 import sys
 from typing import Any
 
-from server.context import REPO_ROOT, REPO_ROOT as PKG_ROOT, SCRIPTS, WORKDIR, resolve_path
+from server.context import SCRIPTS, resolve_path
 from server.driver.com import DRIVER, GisdkError, geofile_layout
 from server.driver.helpers import (
     MAP_EXTENSIONS,
     OPENED_PATHS,
-    QUERY_DIALECTS,
     _jsonable,
     _live_maps,
     _require,
@@ -66,7 +65,7 @@ def _rewrite_shapefile(path: str) -> dict[str, Any]:
     emit record bodies without the numpoints field, which imported as an empty table. Both are
     covered now, so a rewritten set is the way geometry can leave and come back.
     """
-    script = os.path.join(PKG_ROOT, "scripts", "shp_rewrite.py")
+    script = os.path.join(SCRIPTS, "shp_rewrite.py")
     target = path[:-4] + "_rw.shp"
     if not os.path.exists(script):
         return {"ok": False, "reason": "shp_rewrite.py is missing", "script": script}

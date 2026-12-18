@@ -173,7 +173,7 @@ def render_blocks(ssot: dict[str, Any]) -> dict[str, dict[str, str]]:
                 f"设置 `TRANSCAD_DISCOVERY=search` 后，`tools/list` 从 `{mcp['full_bytes']:,} B` 降至 `{mcp['search_bytes']:,} B`"
                 f"（常驻上下文压缩 **{mcp['reduction_pct']:.1f}%**）；内置 **Dedicated COM STA 独占工作线程**"
                 "（瞬态 RPC 断线自愈 + `.lok` 锁检测）、异步 `JobManager` 票据队列（`async_mode=true` + `job_status`）、"
-                "工具安全分级（**默认开启 `safe_mode`** 拦截高危任意执行逃生舱 `tc_call`/`tc_macro`/`tc_run_macro`/`tc_macro_build`，"
+                "工具安全分级（**默认开启 `safe_mode`** 拦截高危任意执行逃生舱 `tc_call`/`tc_macro`/`tc_macro_build`，"
                 "仅设 `TRANSCAD_ALLOW_RAW_EXEC=1` 或 `TRANSCAD_SAFE_MODE=0` 放行）与**默认开启 `strict_workdir`** 路径沙箱"
                 "（支持 `TRANSCAD_ALLOWED_DIRS` 读写白名单与 `TRANSCAD_ALLOWED_READ_DIRS` 只读白名单，仅 `TRANSCAD_ALLOW_OUTSIDE_WORKDIR=1` 可关闭）。"
             ),
@@ -224,11 +224,9 @@ def render_blocks(ssot: dict[str, Any]) -> dict[str, dict[str, str]]:
 
 _FORBIDDEN_STALE_PATTERNS: dict[str, list[tuple[str, str]]] = {
     "README.md": [
-        (r"\bfifty-three\b", "stale tool count 'fifty-three'"),
-        (r"\b53\s+`?tc_\*`?\s+tools\b", "stale tool count '53 tc_* tools'"),
+        (r"\bfifty-three\b", "stale prose tool count 'fifty-three'"),
         (r"\b93\.8%", "stale Discovery compression ratio '93.8%'"),
         (r"\b47,129\s*B\b", "stale full tools/list byte count '47,129 B'"),
-        (r"64\s*个(?:编译宏|GISDK\s*宏库)", "stale GISDK macro count '64' (actual is 67)"),
     ],
     "docs/STATUS.md": [
         (r"version 0\.27\.0 · 53 tools", "stale STATUS.md header 'version 0.27.0 · 53 tools'"),
@@ -343,7 +341,7 @@ def check_metadata(repo_root: Path = REPO_ROOT, *, write: bool = False) -> tuple
             fpath.write_text(text, encoding="utf-8")
             updated.append(rel_path)
 
-    # 5. Forbidden stale patterns check
+    # 5. Forbidden stale patterns + dynamic tool/macro count parity check
     for rel_path, rules in _FORBIDDEN_STALE_PATTERNS.items():
         fpath = repo_root / rel_path
         if not fpath.is_file():
@@ -352,6 +350,22 @@ def check_metadata(repo_root: Path = REPO_ROOT, *, write: bool = False) -> tuple
         for pat, desc in rules:
             if re.search(pat, text):
                 errors.append(f"STALE_DOC_TOKEN: {rel_path} matched /{pat}/ ({desc})")
+
+    readme_path = repo_root / "README.md"
+    if readme_path.is_file():
+        readme_text = readme_path.read_text(encoding="utf-8")
+        expected_tools = ssot["mcp"]["full_tools"]
+        for m in re.finditer(r"\b(\d+)\s+`?tc_\*`?\s+tools\b", readme_text):
+            if int(m.group(1)) != expected_tools:
+                errors.append(
+                    f"STALE_DOC_TOKEN: README.md reports '{m.group(0)}' (actual tools={expected_tools})"
+                )
+        expected_macros = ssot["macros"]["count"]
+        for m in re.finditer(r"(\d+)\s*个(?:编译宏|GISDK\s*宏库)", readme_text):
+            if int(m.group(1)) != expected_macros:
+                errors.append(
+                    f"STALE_DOC_TOKEN: README.md reports '{m.group(0)}' (actual macros={expected_macros})"
+                )
 
     return errors, updated, ssot
 

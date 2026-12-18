@@ -8,7 +8,7 @@ Architecture (modularized, zero third-party MCP framework required):
 - `server.driver.media`   : image_stats, image_diff, plan-step artifact verification
 - `server.driver.ui`      : Windows desktop window/PrintWindow capture & modal dialog watchdog
 - `server.driver.helpers` : pre-flight validators, capability metadata, legacy subprocess helper
-- `server.tools.*`        : 6 domain tool modules registering all 54 tc_* tools:
+- `server.tools.*`        : 6 domain tool modules registering all `tc_*` tools:
                             plan, session, map_layers, matrix, modeling (in-process engine), cartography
 """
 from __future__ import annotations
@@ -23,12 +23,10 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
 from server.context import (  # noqa: E402, F401
-    ANALYSIS,
     CALIBRATE_IMAGE,
     FETCH_TILES,
     GENERATOR,
     GEOJSON_TO_SHP,
-    MAKE_TAZ,
     OUTPUT_KINDS,
     PLACE_RESOLVE,
     RASTER_TO_LINES,
@@ -81,7 +79,7 @@ from server.registry import (  # noqa: E402, F401
     strict_dumps as _strict_dumps,
 )
 
-# Register all 54 domain tools across the 6 domain modules
+# Register all domain tools across the 6 domain modules
 import server.tools as _domain_tools  # noqa: E402, F401
 from server.tools.cartography import (  # noqa: E402, F401
     tool_calibrate_image,
@@ -142,7 +140,6 @@ from server.tools.session import (  # noqa: E402, F401
     tool_functions,
     tool_inspect,
     tool_reset,
-    tool_run_macro,
     tool_screenshot,
     tool_set_search_path,
     tool_set_units,
@@ -201,7 +198,7 @@ def tool_call_tool(args: dict[str, Any]) -> dict[str, Any]:
 DISCOVERY_META_TOOLS: list[dict[str, Any]] = [
     {
         "name": "tc_search_tools",
-        "description": "Search the 54-tool TransCAD catalog by English or Chinese keywords (e.g. 'open_map', 'ue', 'bfw', 'omx', 'sqlite', 'ffb', '矩阵', '出图') before calling tc_describe_tool / tc_call_tool.",
+        "description": f"Search the {len(TOOLS)}-tool TransCAD catalog by English or Chinese keywords (e.g. 'open_map', 'ue', 'bfw', 'omx', 'sqlite', 'ffb', '矩阵', '出图') before calling tc_describe_tool / tc_call_tool.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -225,7 +222,7 @@ DISCOVERY_META_TOOLS: list[dict[str, Any]] = [
     },
     {
         "name": "tc_call_tool",
-        "description": "Invoke any of the 54 tc_* tools by name with its JSON arguments object.",
+        "description": f"Invoke any of the {len(TOOLS)} tc_* tools by name with its JSON arguments object.",
         "inputSchema": {
             "type": "object",
             "properties": {

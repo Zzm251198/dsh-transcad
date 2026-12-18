@@ -4,7 +4,7 @@ Guards in-process tool handlers against desktop-MCP production hazards:
 1. Stdout protocol pollution: wraps every call in `contextlib.redirect_stdout(sys.stderr)`.
 2. `SystemExit` crash: converts legacy CLI `SystemExit` into structured error payloads.
 3. Safety tiers (`readonly` | `compute` | `desktop_write` | `raw_exec`): **secure-by-default** —
-   `raw_exec` escape hatches (`tc_call`, `tc_macro`, `tc_run_macro`, `tc_macro_build`) are blocked
+   `raw_exec` escape hatches (`tc_call`, `tc_macro`, `tc_macro_build`) are blocked
    by default until explicitly enabled via `TRANSCAD_ALLOW_RAW_EXEC=1` (or `TRANSCAD_SAFE_MODE=0`).
 4. Workspace sandbox enforcement: **strict-by-default** — `resolve_path()` rejects escapes outside
    `TRANSCAD_WORKDIR` / `TRANSCAD_ALLOWED_DIRS` / `TRANSCAD_ALLOWED_READ_DIRS` and converts
@@ -87,7 +87,7 @@ def safe_mode_enabled() -> bool:
     return True
 
 
-RAW_EXEC_TOOLS = frozenset({"tc_call", "tc_macro", "tc_run_macro", "tc_macro_build"})
+RAW_EXEC_TOOLS = frozenset({"tc_call", "tc_macro", "tc_macro_build"})
 READONLY_TOOLS = frozenset({
     "tc_status", "tc_inspect", "tc_signature", "tc_functions",
     "tc_list_layers", "tc_layer_info", "tc_layer_records", "tc_geofile_info",

@@ -36,7 +36,7 @@ Recommended scopes (one scope per commit):
 ## 2. Mandatory Invariants (Never Regress)
 
 - **Secure-by-default**:
-  - `safe_mode_enabled()` (`server/registry.py`) MUST default to `True` (blocking `tc_call`, `tc_macro`, `tc_run_macro`, `tc_macro_build` unless `TRANSCAD_ALLOW_RAW_EXEC=1` or `TRANSCAD_SAFE_MODE=0`).
+  - `safe_mode_enabled()` (`server/registry.py`) MUST default to `True` (blocking `tc_call`, `tc_macro`, `tc_macro_build` unless `TRANSCAD_ALLOW_RAW_EXEC=1` or `TRANSCAD_SAFE_MODE=0`).
   - `strict_workdir_enabled()` (`server/context.py`) MUST default to `True`. Every mutating/writing path MUST call `resolve_path(..., kind="out")` or `resolve_path(..., kind="rw")` so `TRANSCAD_ALLOWED_READ_DIRS` can never be written to.
 - **SSOT zero-drift**: after changing versions, tool schemas, GISDK macros, or `docs/coverage.json`, run `python scripts/sync_metadata.py --write` followed by `python scripts/sync_metadata.py --check`.
 - **Monotonic numerical & generalization floors**: never relax `test/fixtures/golden_ue.json` tolerances, `UE_FLOORS`, or live 5-fold CV / LOCO gates in `test/planner-regression.test.mjs` to hide regressions.

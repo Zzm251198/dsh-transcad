@@ -14,7 +14,6 @@ from server.context import (
     OUTPUT_KINDS,
     REPO_ROOT as PKG_ROOT,
     VERSION,
-    WORKDIR,
     allowed_dirs,
     allowed_read_dirs,
     get_workdir,
@@ -27,8 +26,6 @@ from server.driver.com import (
     ERROR_KINDS,
     GisdkError,
     _COM_IMPORT_ERROR,
-    _com_message,
-    _marshal,
     win32,
 )
 from server.driver.helpers import (
@@ -53,6 +50,7 @@ from server.driver.ui import (
     SWP_NOSIZE,
     SWP_SHOWWINDOW,
     WATCHDOG,
+    _RECT,
     _no_window_payload,
     _pick_window,
     _print_window_png,
@@ -197,36 +195,6 @@ def tool_call(args: dict[str, Any]) -> dict[str, Any]:
     except GisdkError as exc:
         return fail(exc)
     return {"ok": True, "function": function, "result": _jsonable(result)}
-
-
-@DEFAULT_REGISTRY.tool(
-    'tc_run_macro',
-    "Run a GISDK macro through AutomationServer.RunMacro. The macro must already exist in a loaded resource, otherwise TransCAD answers 'Function undefined'.",
-    {
-            "type": "object",
-            "properties": {
-                "macro": S("macro name"),
-                "resource": S("resource name, optional"),
-                "args": {"type": "array", "description": "Macro arguments"},
-            },
-            "required": ["macro"],
-            "additionalProperties": False,
-        },
-)
-def tool_run_macro(args: dict[str, Any]) -> dict[str, Any]:
-    macro = _require(args.get("macro"), "macro")
-    resource = args.get("resource")
-    extra = args.get("args") or []
-    app = DRIVER.connect()
-    try:
-        if resource:
-            result = app.RunMacro(macro, resource, *[_marshal(a) for a in extra])
-        else:
-            result = app.RunMacro(macro, *[_marshal(a) for a in extra])
-    except Exception as exc:
-        message, code = _com_message(exc)
-        return fail(GisdkError(macro, message, code))
-    return {"ok": True, "macro": macro, "result": _jsonable(result)}
 
 
 @DEFAULT_REGISTRY.tool(
@@ -396,16 +364,10 @@ def tool_screenshot(args: dict[str, Any]) -> dict[str, Any]:
 
     path, path_info = resolve_path(_require(args.get("path"), "path"), kind="out")
     user32 = ctypes.windll.user32
+    user32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(_RECT)]
+    user32.GetWindowRect.restype = ctypes.c_int
 
-    class RECT(ctypes.Structure):
-        _fields_ = [
-            ("left", ctypes.c_long),
-            ("top", ctypes.c_long),
-            ("right", ctypes.c_long),
-            ("bottom", ctypes.c_long),
-        ]
-
-    rect = RECT()
+    rect = _RECT()
     if not user32.GetWindowRect(window["hwnd"], ctypes.byref(rect)):
         return {"ok": False, "kind": "window_error", "message": "GetWindowRect failed", "title": window["title"]}
     box = (rect.left, rect.top, rect.right, rect.bottom)

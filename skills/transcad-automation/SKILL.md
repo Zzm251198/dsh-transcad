@@ -44,7 +44,7 @@ TransCAD 的自动化服务器只暴露迟到绑定的 `Function(函数名, ...�
 - 宏里必须 `on Error goto failed` + `failed: return({0,"error"})`，否则运行期错误会弹模态框把调用方挂死。
 - **类型错误绕过 `on Error`**，仍会弹框——插件自带看门狗线程会读出框里的原文再点"否"，所以 `tc_macro` 的返回里会出现 `dialogs: [{text: [...]}]`，那就是失败原因（比 message 有用）。
 - 文字注记的字体是**一个字符串**：`{"Font name", "Arial|10"}`（竖线连名字与字号，`tcw.exe` 里就有 `Arial|6` 这个字面量），分开传 `{"Font size", …}` 会报 `Font size is not valid.`。但本版即使接受了该选项也不出像素，`"Label"`/`"Symbol"` 类型直接报错——地图上的文字目前不可用，能渲染的注记只有 `{"Points", …}` + `{"Line color"}` + `{"Line width"}` 的线。
-- `Coord` 要**整数**（1e-7 度），`Scope(Coord(x,y), zoom, null, null)` 可以造出来；`CreateMap` 第 2 参要**数组**，塞 scope 进去还没找到正确形状（见 `docs/MACRO-ROUTE.md`）。
+- `Coord` 要**整数**（1e-7 度），`Scope(Coord(x,y), zoom, null, null)` 可以造出来；`CreateMap` 第 2 参要**数组**，塞 scope 进去还没找到正确形状（见 `docs/archive/MACRO-ROUTE.md`）。
 - `GetRecordCount` / `GetFields` 认的是**视图名**（`County`），不是地图名（`U.S. Counties` → `Cannot find view`）。
 - 编译期就是最快的探针：`rscc` 对未知名报 `Unknown function X`，对其他函数报真实 arity——一次编译能扫几十个函数。
 
@@ -73,13 +73,7 @@ tc_open_map(底图)                → tc_add_layer(map, 层名, dbd)      # 第
 
 - 导入器把要素表命名为 `Line`（点层是 `Point`、面层是 `Area`），所以「猜视图名」这一步已经不需要了。
 - 导入前确认没有同名残件：失败过的导入会留下 **0 字节 `.bin` + `.DCB`**，重试时先删掉，否则继续报 `is already in use`。
-- **坐标要落在底图的取景范围内**。`(0,0)–(3.4,2.9)` 这种局部坐标叠到大范围底图上，图层会加进去但一个像素都画不出来。要示意效果时用插件自带的平移脚本，并明确告诉用户这是示意位置：
-
-```
-python \path\to\dsh-transcad\scripts\relocate_shp.py 原.shp 新.shp --to -74.9 40.2
-```
-
-  它只平移坐标、同步两个 bbox，`.shx`/`.dbf`/`.cpg` 原样复制（记录长度不变），输出带 `warning: geometry was translated for framing only`。
+- **局部坐标图层也能直接框选与建模**：将 `(0,0)–(3.4,2.9)` 这种局部坐标图层 `tc_add_layer` 叠到底图后，直接调 `tc_frame_layer(layer)` 即可自动聚焦出图（实机验证 `Roads.dbd` 17 条路段直接聚焦渲染正常）；如需专题成图或路网建模，直接走 `tc_project(action="import_dbd")` + `tc_style_overlay`，无需再手工平移坐标。
 
 ## 从图（瓦片或用户截图）画路网、切小区、做分析
 
@@ -265,7 +259,7 @@ tc_analysis(
 `tc_open_map(底图)` → `tc_add_layer(map, 层名, 数据.dbd)` → `tc_redraw` → `tc_export_image(带 changed: true)` → `tc_save_map(新路径)`。像素没变就说明数据集与底图不在同一尺度/区域。
 
 **「我自建的路网画不出来」**
-先 `tc_geofile_info` 看 `names`/`candidates`（第 4 参该传什么一目了然）→ `tc_add_layer` 不传第 4 参让它自动解析 → 出图带 `changed`。像素没变时对比 `.shp` 的 bbox 与底图范围：坐标在 `(0,0)` 附近的局部数据需要 `scripts/relocate_shp.py` 平移后才能看见（示意位置，要跟用户说明）。
+先 `tc_geofile_info` 看 `names`/`candidates`（第 4 参该传什么一目了然）→ `tc_add_layer` 不传第 4 参让它自动解析 → 调 `tc_frame_layer(layer)` 自动把视野框到新图层范围 → 出图带 `changed`。若需要专题着色或局部平面路网分析，直接走 `tc_project(action="import_dbd")` + `tc_style_overlay`。
 
 **「按我给的线路把路网画到底图上」**
 一条命令：`tc_draw_network(spec=路网.json, map="$map", layer_prefix="Route ")` → 它把 JSON 编译成 shapefile、逐组 `ImportShapefile`、再逐组 `AddLayer`（第 4 参自动解析）。spec 里 `nodes{名:[经度,纬度]}`、`links[{id,from,to,via[[经度,纬度]…],klass,lanes,volume,capacity,speed}]`；`split_by:"klass"` 按等级拆文件。坐标必须写**度**：内部会把度原样写进 shapefile（`coordinate_scale` 回显 1.0）；传 `coord_scale=1e7` 会得到 1e9 量级坐标、导入后 0 条记录。加完层会**自动 frame 到最后一个新图层**（`frame:false` 保留原视图），所以「一次 draw + 一次 export」就能看到几何——不 frame 时导出的是底图，字节数会和加层前一模一样。

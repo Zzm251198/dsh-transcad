@@ -60,7 +60,7 @@ test("TRANSCAD_DISCOVERY=search exposes 4 entry tools and cuts tools/list payloa
   const fullRes = await mcpRoundtrip({ TRANSCAD_DISCOVERY: "full" }, [initReq, listReq]);
   const fullTools = fullRes[1].parsed.result.tools;
   const fullBytes = Buffer.byteLength(fullRes[1].raw, "utf8");
-  assert.equal(fullTools.length, 54);
+  assert.equal(fullTools.length, 53);
 
   const searchRes = await mcpRoundtrip({ TRANSCAD_DISCOVERY: "search" }, [
     initReq,
